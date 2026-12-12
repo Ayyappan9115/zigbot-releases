@@ -1,0 +1,74 @@
+Zig Bot Software License Agreement
+
+Copyright (c) 2026 Ayyappan Ajith. All rights reserved.
+
+This agreement covers Zig Bot's own source code, compiled software, design,
+documentation, text, icons, images and other assets (together, "Zig Bot"). It
+does not cover the third-party and base components described in section 6.
+
+1. Ownership. Zig Bot is proprietary software. It is licensed to you, not sold.
+   Ayyappan Ajith ("the Owner") keeps all right, title and interest in Zig Bot,
+   except for the limited rights granted in section 2.
+
+2. What you may do. You may install and use the officially distributed Zig Bot
+   application, in the form the Owner distributes it, on devices you own or
+   control, for your own personal or internal business use.
+
+3. What you may not do. Without the Owner's prior written permission you may
+   not:
+   a. copy, modify, translate or create derivative works of Zig Bot;
+   b. distribute, publish, sell, rent, lease, lend or sublicense Zig Bot, or
+      offer it to third parties as a hosted or managed service;
+   c. reverse engineer, decompile or disassemble Zig Bot, or try to extract
+      its source code, except to the extent applicable law allows despite this
+      limit;
+   d. use Zig Bot, or anything you learn from its code or assets, to build or
+      train a competing or derivative product;
+   e. remove or alter any copyright, license or attribution notice;
+   f. bypass or tamper with any license key, entitlement, usage limit or
+      technical protection.
+
+4. Name and mascot. "Zig Bot", the Zig Bot mascot and the Zig Bot logos and
+   icons are reserved by the Owner. This agreement grants no right to use them
+   in a product name, domain name, store listing or branding, except to
+   truthfully refer to the Zig Bot application.
+
+5. Optional paid features. The enterprise/ folder is Zig Bot's own code and
+   is covered by this agreement. The features it switches on need a license
+   key issued by the Owner, and are also subject to the terms of that key or
+   the agreement under which it was issued.
+
+6. Third-party and base components. Zig Bot includes and builds on software
+   written by others. Those components stay under their own licenses, which
+   are listed in the NOTICE file and in the third_party/ folder, with the
+   Apache License 2.0 text for the base components kept in
+   third_party/zigbot-base/LICENSE-Apache-2.0.txt. Nothing in this agreement
+   restricts any right those licenses grant you in those components, and
+   nothing in this agreement changes their terms. Where a component's license
+   conflicts with this agreement for that component, the component's license
+   controls.
+
+7. Feedback. If you send suggestions or feedback about Zig Bot, the Owner may
+   use them without obligation to you.
+
+8. Termination. This agreement ends automatically if you breach it. When it
+   ends you must stop using Zig Bot and delete your copies. Sections 1, 3, 4,
+   6 and 9 to 11 survive termination.
+
+9. No warranty. Zig Bot is provided "as is", without warranty of any kind,
+   express or implied, including merchantability, fitness for a particular
+   purpose and non-infringement.
+
+10. Limit of liability. To the extent the law allows, the Owner is not liable
+    for any indirect, incidental, special or consequential damages, or for
+    loss of data, profits or business, arising from your use of Zig Bot. The
+    Owner's total liability for any claim is limited to the amount you paid
+    for Zig Bot in the twelve months before the claim, or zero if you paid
+    nothing.
+
+11. General. This is the entire agreement about Zig Bot's own code and assets.
+    If a provision is unenforceable, the rest stays in effect. A waiver is
+    effective only in writing.
+
+To ask for permission to do something this agreement does not allow, contact
+the Owner at https://github.com/Ayyappan9115/zigbot.
