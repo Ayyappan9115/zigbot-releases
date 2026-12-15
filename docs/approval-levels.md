@@ -162,7 +162,11 @@ Zig Bot adds no review card of its own at any level: a bot's profile,
 working folder, model, skill, team setup and team memory changes apply at
 once and leave a one-line receipt with Undo, so the bot continues in the same
 turn. Routine requests keep their own rule until Triggers v2 replaces them,
-and on My Cloud a turn a guest or a webhook drove still waits for the owner. Invalid input, unavailable services, or failed
+and on My Cloud a turn a guest or a webhook drove still waits for the owner.
+A skill imported from outside (GitHub or skills.sh) applies at once only when
+the person gave its link or `owner/repo` in their own message that turn; one
+the bot found itself, such as a skills.sh search result, waits on a review
+card at every level. Invalid input, unavailable services, or failed
 writes return errors, not a request to approve again. An expired native
 permission request is not turned into another Allow/Deny card.
 
