@@ -6,7 +6,7 @@
 #   ./update.sh --check          say what would change, and change nothing
 #   ./update.sh --rollback       put back the version and the data from before the last update (asks first; --yes)
 #   ./update.sh --allow-older    go ahead when the version asked for is older than, or no newer than, the one running
-#   ./update.sh --dir PATH       the install's folder, when it is not this one (the installer's: /opt/openmausbot)
+#   ./update.sh --dir PATH       the install's folder, when it is not this one (the installer's: /opt/zigbot or /opt/openmausbot)
 #
 # It runs on the server itself, beside docker-compose.yml, because a server cannot replace its own container. The steps
 # are the ones the Zig Bot connector runs for a connected server (connector/src/home.ts `update`): download the new
@@ -41,7 +41,8 @@ REPO="ghcr.io/ayyappan9115/zigbot"
 PINNED="^ghcr\.io/ayyappan9115/zigbot@sha256:[0-9a-f]{64}$"
 STABLE_URL=${ZIGBOT_STABLE_URL:-${OMB_STABLE_URL:-https://raw.githubusercontent.com/Ayyappan9115/zigbot-releases/main/channels/stable.json}}
 NEWEST_URL=${ZIGBOT_NEWEST_URL:-${OMB_NEWEST_URL:-https://api.github.com/repos/Ayyappan9115/zigbot-releases/releases/latest}}
-SERVICE=${ZIGBOT_UPDATE_SERVICE:-${OMB_UPDATE_SERVICE:-omb}}
+# The server's service in the Compose file: zigbot, or omb in a file from before (found below unless named here).
+SERVICE=${ZIGBOT_UPDATE_SERVICE:-${OMB_UPDATE_SERVICE:-}}
 # A healthy server answers within seconds of starting; two minutes leaves room for a slow first start after an update,
 # and is how long the server is down before a version that never answers is rolled back. ZIGBOT_UPDATE_WAIT_S for more.
 WAIT_S=${ZIGBOT_UPDATE_WAIT_S:-${OMB_UPDATE_WAIT_S:-120}}
@@ -53,8 +54,13 @@ POLL_S=${ZIGBOT_UPDATE_POLL_S:-${OMB_UPDATE_POLL_S:-5}}
 BY_RUNNER=${ZIGBOT_UPDATE_BY_RUNNER:-${OMB_UPDATE_BY_RUNNER:-}}
 RUNNER_COPY="com.mausbot.by=runner"
 # The runner's own folder: a person's run here lets the button try again a version it gave up on (update-runner.sh).
-RUNNER_STATE=${ZIGBOT_UPDATE_STATE_DIR:-${OMB_UPDATE_STATE_DIR:-/var/lib/openmausbot-update}}
-KEEP_TAG="openmausbot-before-update:local"
+# /var/lib/openmausbot-update until the runner's --install moves it.
+RUNNER_STATE=${ZIGBOT_UPDATE_STATE_DIR:-${OMB_UPDATE_STATE_DIR:-}}
+RUNNER_STATES=${RUNNER_STATE:-/var/lib/zigbot-update /var/lib/openmausbot-update}
+KEEP_TAG="zigbot-before-update:local"
+# The tag update.sh copies up to 0.1.203 kept the previous image under; a rollback they made may have pinned it in .env.
+LEGACY_KEEP_TAG="openmausbot-before-update:local"
+# The volumes holding copies of the data carry these labels, as every copy made so far does; the connector reads them too.
 BACKUP_ROLE="com.mausbot.role=update-backup"
 
 # The install: --dir, else the folder this script is in when that holds a Compose file, else where the installer
@@ -66,7 +72,11 @@ for arg in "$@"; do
 done
 if [ -z "$DIR" ]; then
   DIR=$(cd "$(dirname "$0")" && pwd)
-  if [ ! -f "$DIR/docker-compose.yml" ] && [ ! -f "$DIR/compose.yaml" ] && [ ! -f "$DIR/podman.unit" ] && [ -f /opt/openmausbot/compose.yaml ]; then DIR=/opt/openmausbot; fi
+  if [ ! -f "$DIR/docker-compose.yml" ] && [ ! -f "$DIR/compose.yaml" ] && [ ! -f "$DIR/podman.unit" ]; then
+    for installed in /opt/zigbot /opt/openmausbot; do
+      if [ -f "$installed/compose.yaml" ]; then DIR=$installed; break; fi
+    done
+  fi
 fi
 STATE="$DIR/.update"
 JOURNAL="$STATE/journal"
@@ -80,12 +90,16 @@ unset ZIGBOT_IMAGE OMB_IMAGE
 # unit that podman.unit names. The steps are the same, through Podman and `systemctl --user` (podman_compose below).
 UNIT=""
 STORE=Docker
-# The commands this script names when a person has to step in.
-STOP_HINT="docker compose stop" START_HINT="docker compose up -d" LOGS_HINT="docker compose logs $SERVICE"
 if [ -f podman.unit ]; then
   UNIT=$(head -n 1 podman.unit)
   STORE=Podman
 fi
+if [ -z "$SERVICE" ]; then
+  SERVICE=omb
+  if [ -z "$UNIT" ] && docker compose config --services 2>/dev/null | grep -qx zigbot; then SERVICE=zigbot; fi
+fi
+# The commands this script names when a person has to step in.
+STOP_HINT="docker compose stop" START_HINT="docker compose up -d" LOGS_HINT="docker compose logs $SERVICE"
 
 # A step interrupted while its output goes to the log still speaks to the terminal.
 exec 3>&1
@@ -132,7 +146,7 @@ install_has_sandbox() {
 }
 image_version() { docker image inspect -f '{{index .Config.Labels "org.opencontainers.image.version"}}' "$1" 2>/dev/null | sed -n 's/^v\{0,1\}\([0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\)$/\1/p'; }
 if [ -n "$UNIT" ]; then
-  # The unit's name is its container's: openmausbot.container runs openmausbot.service, container openmausbot.
+  # The unit's name is its container's: zigbot.container runs zigbot.service, container zigbot.
   SERVER_UNIT=$(basename "$UNIT" .container)
   STOP_HINT="systemctl --user stop $SERVER_UNIT" START_HINT="systemctl --user start $SERVER_UNIT" LOGS_HINT="journalctl --user -u $SERVER_UNIT"
   # Podman takes the same commands as Docker here. The helpers mount the data folder, which SELinux labels for the
@@ -157,7 +171,7 @@ podman_compose() {
     up) unit_image && systemctl --user daemon-reload && systemctl --user restart "$SERVER_UNIT.service" ;;
     ps) if [ "${1:-}" = -aq ]; then podman ps -aq --filter "name=^$SERVER_UNIT\$"; fi ;;
     exec)
-      # `exec -T omb …`: the container is the unit's, and nothing is forwarded to its standard input.
+      # `exec -T <service> …`: the container is the unit's, and nothing is forwarded to its standard input.
       shift 2
       podman exec "$SERVER_UNIT" "$@" </dev/null
       ;;
@@ -359,13 +373,13 @@ drop_older_copies() {
 # entries swapped for it, by renames on one filesystem. A restore that fails before the swap leaves the data as it was.
 put_back() { # backup data image
   helper "$3" "$1:/from:ro" "$2:/to" -- "$VERIFY"'set -u
-stage=/to/.omb-restore
-old=/to/.omb-replaced
-rm -rf "$stage" "$old"
+stage=/to/.zigbot-restore
+old=/to/.zigbot-replaced
+rm -rf "$stage" "$old" /to/.omb-restore /to/.omb-replaced
 mkdir "$stage" || exit 1
 if ! cp -a /from/. "$stage"/ || ! same /from "$stage"; then rm -rf "$stage"; exit 1; fi
 mkdir "$old" || exit 1
-find /to -mindepth 1 -maxdepth 1 ! -name .omb-restore ! -name .omb-replaced -exec mv {} "$old"/ \; || exit 1
+find /to -mindepth 1 -maxdepth 1 ! -name .zigbot-restore ! -name .zigbot-replaced -exec mv {} "$old"/ \; || exit 1
 find "$stage" -mindepth 1 -maxdepth 1 -exec mv {} /to/ \; || exit 1
 rmdir "$stage" && rm -rf "$old"'
 }
@@ -395,17 +409,24 @@ pin_previous() {
   esac
   pin_image "$J_previous"
 }
-# The pinned image: ZIGBOT_IMAGE, else OMB_IMAGE, the name an install from before the rename pinned it under.
+# The pinned image: ZIGBOT_IMAGE, else OMB_IMAGE, which an .env written before may still have.
 env_image() {
   local image
   image=$(sed -n 's/^ZIGBOT_IMAGE=//p' .env 2>/dev/null | tail -n 1)
   [ -n "$image" ] || image=$(sed -n 's/^OMB_IMAGE=//p' .env 2>/dev/null | tail -n 1)
   printf '%s' "$image"
 }
-pin_image() { # writes ZIGBOT_IMAGE=<ref> into .env, and OMB_IMAGE too so a version from before the rename still finds it, keeping every other line and the file's mode
+pin_image() { # writes ZIGBOT_IMAGE=<ref> into .env in place of any ZIGBOT_IMAGE or OMB_IMAGE line, keeping every other line and the file's mode
   local tmp="$DIR/.env.update.tmp"
   if [ -f .env ]; then cp -p .env "$tmp" && grep -v -e '^ZIGBOT_IMAGE=' -e '^OMB_IMAGE=' .env >"$tmp"; else : >"$tmp" && chmod 600 "$tmp"; fi
-  printf 'ZIGBOT_IMAGE=%s\nOMB_IMAGE=%s\n' "$1" "$1" >>"$tmp" && mv "$tmp" .env
+  printf 'ZIGBOT_IMAGE=%s\n' "$1" >>"$tmp" && mv "$tmp" .env
+}
+# The previous image goes under KEEP_TAG; LEGACY_KEEP_TAG stays only while .env still pins it.
+keep_previous_image() {
+  docker tag "$1" "$KEEP_TAG" >/dev/null 2>&1
+  if [ "$(env_image)" != "$LEGACY_KEEP_TAG" ] && [ -n "$(image_id "$LEGACY_KEEP_TAG")" ]; then
+    docker image rm "$LEGACY_KEEP_TAG" >>"$LOG" 2>&1 || true
+  fi
 }
 # SECURITY: a version without the bots' sandbox, put back by a rollback, ignores compose.box.yaml's ZIGBOT_BOT_BOX=required
 # and would run every bot unconfined under its profiles (made for the sandbox, so looser than Docker's own). The rollback
@@ -447,42 +468,47 @@ move_installer_layout() {
   installer_compose >compose.yaml.update.tmp && mv compose.yaml.update.tmp compose.yaml &&
     installer_caddyfile >Caddyfile.update.tmp && mv Caddyfile.update.tmp Caddyfile
 }
-installer_compose() {
+installer_compose_template() {
   cat <<'COMPOSE'
 # Written by Zig Bot's installer (deploy/install.sh), and written again each time it runs: put your own settings in
 # .env beside this file, which the installer keeps. The server only listens on loopback inside its container, and on
 # two Unix sockets in the `edge` volume, which Caddy, in its own container, reaches it through. A request on a socket is
 # always a remote one to the server. Caddy does not share the server's network: a server that restarted on its own came
 # back in a new one, and left Caddy refusing HTTPS in the old one.
-name: openmausbot
+name: @PROJECT@
 services:
-  omb:
+  @SERVICE@:
     image: ${ZIGBOT_IMAGE:-${OMB_IMAGE:?run the installer again}}
     restart: unless-stopped
     init: true
     shm_size: 512m
     volumes:
       - ./data:/data
-      - edge:/run/openmausbot
+      - edge:/run/zigbot
       # The Update server button (update-runner.sh, root's folder): the server leaves a request in the first, reads the
       # outcome in the second.
-      - /var/lib/openmausbot-update/request:/run/omb-update/request
-      - /var/lib/openmausbot-update/status:/run/omb-update/status:ro
+      - @RUNNER_STATE@/request:/run/zigbot-update/request
+      - @RUNNER_STATE@/status:/run/zigbot-update/status:ro
+      # The same two folders where server images up to 0.1.203 look for them.
+      - @RUNNER_STATE@/request:/run/omb-update/request
+      - @RUNNER_STATE@/status:/run/omb-update/status:ro
     environment:
       ZIGBOT_PORT: "8799"
       OMB_PORT: "8799"
       ZIGBOT_WEBHOOK_PORT: "8800"
       OMB_WEBHOOK_PORT: "8800"
-      ZIGBOT_TUNNEL_SOCKET: /run/openmausbot/http.sock
-      OMB_TUNNEL_SOCKET: /run/openmausbot/http.sock
-      ZIGBOT_WEBHOOK_SOCKET: /run/openmausbot/hooks.sock
-      OMB_WEBHOOK_SOCKET: /run/openmausbot/hooks.sock
+      ZIGBOT_TUNNEL_SOCKET: /run/zigbot/http.sock
+      OMB_TUNNEL_SOCKET: /run/zigbot/http.sock
+      ZIGBOT_WEBHOOK_SOCKET: /run/zigbot/hooks.sock
+      OMB_WEBHOOK_SOCKET: /run/zigbot/hooks.sock
       ZIGBOT_WEBHOOK_PUBLIC_URL: https://${DOMAIN}
       OMB_WEBHOOK_PUBLIC_URL: https://${DOMAIN}
       ZIGBOT_PUBLIC_URL: https://${DOMAIN}
       OMB_PUBLIC_URL: https://${DOMAIN}
       ZIGBOT_SERVER_NAME: ${ZIGBOT_SERVER_NAME:-${OMB_SERVER_NAME:-${DOMAIN}}}
       OMB_SERVER_NAME: ${ZIGBOT_SERVER_NAME:-${OMB_SERVER_NAME:-${DOMAIN}}}
+      # How the commands the server prints start, on this host.
+      ZIGBOT_CLI_PREFIX: docker compose exec @SERVICE@ zigbot
       # Passed only when .env sets them: an empty one would still be set, and Settings' own lists are used when not.
       ZIGBOT_SIGNIN_EMAILS:
       OMB_SIGNIN_EMAILS:
@@ -492,7 +518,7 @@ services:
       OMB_SIGNIN_SMTP_URL:
       ZIGBOT_SIGNIN_SMTP_FROM:
       OMB_SIGNIN_SMTP_FROM:
-      # "1": phones pair by QR through Zig Bot Relay. Sign in once: docker compose exec omb openmausbot login --relay
+      # "1": phones pair by QR through Zig Bot Relay. Sign in once: docker compose exec @SERVICE@ zigbot login --relay
       ZIGBOT_PHONE_RELAY:
       OMB_PHONE_RELAY:
       # The licence, when .env sets it. A license.key in the data folder is read first, and again while the server runs.
@@ -513,13 +539,13 @@ services:
     # Started with the server, not after it is healthy: Caddy reaches it over the socket
     # whenever it answers, so `up` never waits on the server's health.
     depends_on:
-      omb:
+      @SERVICE@:
         condition: service_started
     environment:
       DOMAIN: ${DOMAIN}
     volumes:
       - ./Caddyfile:/etc/caddy/Caddyfile:ro
-      - edge:/run/openmausbot
+      - edge:/run/zigbot
       - ./caddy/data:/data
       - ./caddy/config:/config
 
@@ -533,6 +559,12 @@ volumes:
       o: mode=1777,size=1m
 COMPOSE
 }
+# An install on the old layout is one the installer made as project openmausbot, service omb, and keeps those names.
+installer_compose() {
+  local state=${RUNNER_STATE:-/var/lib/zigbot-update}
+  [ -n "$RUNNER_STATE" ] || [ -d "$state" ] || [ ! -d /var/lib/openmausbot-update ] || state=/var/lib/openmausbot-update
+  installer_compose_template | sed -e "s|@PROJECT@|openmausbot|g" -e "s|@SERVICE@|omb|g" -e "s|@RUNNER_STATE@|$state|g"
+}
 installer_caddyfile() {
   cat <<'CADDY'
 {$DOMAIN} {
@@ -542,7 +574,7 @@ installer_caddyfile() {
 	# own per-hook secrets), so it sits outside any login. The path is passed
 	# through unchanged: the receiver routes on /hooks/<id>.
 	handle /hooks/* {
-		reverse_proxy unix//run/openmausbot/hooks.sock
+		reverse_proxy unix//run/zigbot/hooks.sock
 	}
 
 	handle {
@@ -550,7 +582,7 @@ installer_caddyfile() {
 		# variables neither Compose file passes to Caddy, the installer rewrites
 		# this file on every run, and it would refuse clients that send their own
 		# Authorization header. For a second wall, use a tailnet or a firewall.
-		reverse_proxy unix//run/openmausbot/http.sock {
+		reverse_proxy unix//run/zigbot/http.sock {
 			# SSE: stream events as they arrive
 			flush_interval -1
 			# Compression is `encode`'s job above; the server would gzip its
@@ -580,7 +612,10 @@ engine_count() {
   compose exec -T "$SERVICE" sh -c 'curl -sf --max-time 10 "http://127.0.0.1:${ZIGBOT_PORT:-${OMB_PORT:-8799}}/api/health/engines"' 2>/dev/null |
     sed -n 's/.*"engines":\([0-9][0-9]*\).*/\1/p' | head -n 1
 }
-# At least one engine can start a bot, within $1 seconds: the server's count, or `openmausbot doctor` on a version that
+# The server's CLI in its container, for `sh -c` with the arguments after it; an image older than its `zigbot` command
+# has only `openmausbot`.
+SERVER_CLI='if command -v zigbot >/dev/null 2>&1; then exec zigbot "$@"; fi; exec openmausbot "$@"'
+# At least one engine can start a bot, within $1 seconds: the server's count, or `zigbot doctor` on a version that
 # has no count (it needs the owner's trust, so on a hardened version without the count this cannot tell).
 engine_ready() {
   local deadline=$(($(date +%s) + ${1:-0})) count
@@ -588,7 +623,7 @@ engine_ready() {
     count=$(engine_count)
     if [ -n "$count" ]; then
       [ "$count" -gt 0 ] && return 0
-    elif compose exec -T "$SERVICE" openmausbot doctor >/dev/null 2>&1; then
+    elif compose exec -T "$SERVICE" sh -c "$SERVER_CLI" sh doctor >/dev/null 2>&1; then
       return 0
     fi
     [ "$(date +%s)" -lt "$deadline" ] || return 1
@@ -655,7 +690,7 @@ wait_whole() {
 }
 
 # The new version did not become healthy. Its own doctor may repair what stopped it (a cut-short save, a lease a killed
-# server left): `openmausbot doctor --data --fix` in the server's container while it is up, else, with the server
+# server left): `zigbot doctor --data --fix` in the server's container while it is up, else, with the server
 # stopped, in a one-off container of the new image. The doctor changes nothing while a server uses the data, copies what
 # it changes into the data folder first, and repairs only what cannot lose data. Succeeds when it repaired something,
 # and the new version is then started once more. A version without the doctor answers a usage error: nothing repaired.
@@ -664,10 +699,10 @@ doctor_repaired() {
   say "Running $(new_name)'s doctor on the data before going back…"
   cid=$(container)
   if [ -n "$cid" ] && [ "$(inspect '{{.State.Running}}' "$cid")" = true ]; then
-    out=$(compose exec -T "$SERVICE" openmausbot doctor --data --fix --json </dev/null 2>>"$LOG")
+    out=$(compose exec -T "$SERVICE" sh -c "$SERVER_CLI" sh doctor --data --fix --json </dev/null 2>>"$LOG")
   else
     compose stop "$SERVICE" >>"$LOG" 2>&1
-    out=$(compose run --rm --no-deps -T "$SERVICE" openmausbot doctor --data --fix --json </dev/null 2>>"$LOG")
+    out=$(compose run --rm --no-deps -T "$SERVICE" sh -c "$SERVER_CLI" sh doctor --data --fix --json </dev/null 2>>"$LOG")
   fi
   printf '%s\n' "$out" >>"$LOG"
   printf '%s\n' "$out" | grep -Eq '"fixed": ?[1-9]' || return 1
@@ -721,6 +756,7 @@ roll_back() { # why, exit code when the old version is back
   compose up -d --no-build >>"$LOG" 2>&1
   if [ "$(inspect '{{.Image}}' "$(container)")" != "$J_previous_id" ]; then
     # .env named a tag that has moved since: the image kept aside at the swap is the one that ran.
+    docker tag "$J_previous_id" "$KEEP_TAG" >/dev/null 2>&1
     pin_image "$KEEP_TAG"
     compose up -d --no-build >>"$LOG" 2>&1
   fi
@@ -889,7 +925,11 @@ fi
 if [ "$MODE" != check ]; then
   take_lock
   trap interrupted INT TERM
-  if [ "$BY_RUNNER" != 1 ] && grep -qx "dir=$DIR" "$RUNNER_STATE/status/runner" 2>/dev/null; then rm -f "$RUNNER_STATE/blocked" 2>/dev/null; fi
+  if [ "$BY_RUNNER" != 1 ]; then
+    for state in $RUNNER_STATES; do
+      if grep -qx "dir=$DIR" "$state/status/runner" 2>/dev/null; then rm -f "$state/blocked" 2>/dev/null; fi
+    done
+  fi
   recover
 fi
 
@@ -1035,7 +1075,7 @@ if [ "$copied" != yes ]; then
   refuse "$why Nothing was changed, and the server was started again."
 fi
 keep_env
-docker tag "$J_previous_id" "$KEEP_TAG" >/dev/null 2>&1
+keep_previous_image "$J_previous_id"
 
 phase swap
 # The new copy is checked, and from here on an interruption puts it back: the copy from the update before may go now,

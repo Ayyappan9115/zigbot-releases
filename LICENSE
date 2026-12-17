@@ -40,7 +40,7 @@ does not cover the third-party and base components described in section 6.
 
 6. Third-party and base components. Zig Bot includes and builds on software
    written by others. Those components stay under their own licenses, which
-   are listed in the NOTICE file and in the third_party/ folder, with the
+   are listed in third_party/NOTICE and in the third_party/ folder, with the
    Apache License 2.0 text for the base components kept in
    third_party/zigbot-base/LICENSE-Apache-2.0.txt. Nothing in this agreement
    restricts any right those licenses grant you in those components, and

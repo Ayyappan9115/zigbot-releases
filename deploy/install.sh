@@ -10,7 +10,8 @@
 #
 # A licence can also be put in later: the server reads license.key in its data folder (and ZIGBOT_LICENSE_KEY), checks the
 # file once a minute and takes a newer licence without a restart. From a file, so the licence stays out of your history:
-#   cd /opt/openmausbot && sudo docker compose exec -T omb sh -c 'umask 077; cat > "$ZIGBOT_DATA_DIR/license.key"' < licence.txt
+#   cd /opt/zigbot && sudo docker compose exec -T zigbot sh -c 'umask 077; cat > "$ZIGBOT_DATA_DIR/license.key"' < licence.txt
+# (An install in /opt/openmausbot stays there, and its server's service is omb: cd /opt/openmausbot, exec -T omb.)
 #
 # Nothing runs until the last line calls main, so a download that is cut off part-way runs nothing. It sends no
 # telemetry. The addresses it contacts are the ones the checks name: the image registries, Let's Encrypt, GitHub's
@@ -19,7 +20,7 @@ set -eu
 
 settings() {
   SYSROOT="${ZIGBOT_INSTALL_SYSROOT:-${OMB_INSTALL_SYSROOT:-}}"
-  INSTALL_DIR="${ZIGBOT_INSTALL_DIR:-${OMB_INSTALL_DIR:-/opt/openmausbot}}"
+  INSTALL_DIR="${ZIGBOT_INSTALL_DIR:-${OMB_INSTALL_DIR:-}}"
   IMAGE_REPO=ayyappan9115/zigbot
   RELEASES_URL=https://api.github.com/repos/Ayyappan9115/zigbot-releases/releases/latest
   ADMIN_URL="${MAUSBOT_ADMIN_URL:-https://cloud.zigbot.app}"
@@ -36,7 +37,11 @@ settings() {
   SANDBOX_WARN_ONLY="keyring-denied hostname-private cpu-list-readable fly-api-hidden egress-public-allowed nested-userns-blocked"
   SECCOMP=seccomp-omb-home.json
   APPARMOR_PROFILE=omb-home-narrow
-  PROJECT=openmausbot
+  # The Compose project and the server's service in it (choose_names).
+  PROJECT=""
+  SERVICE=""
+  # Root's folder for the Update server button (deploy/update-runner.sh), as the runner this places names it.
+  RUNNER_STATE=/var/lib/zigbot-update
   MIN_DOCKER=24
   MIN_CPUS=2
   MIN_MEMORY_MB=3500
@@ -85,7 +90,7 @@ usage() {
   say "  --domain NAME      the name people will open, already pointing at this server"
   say "  --email ADDRESS    the first admin's email, so they can sign in with an emailed code"
   say "  --install-docker   install Docker with Docker's official script when it is missing, without asking"
-  say "  --dir PATH         where the install lives (default /opt/openmausbot)"
+  say "  --dir PATH         where the install lives (default /opt/zigbot, or /opt/openmausbot where an install is already)"
   say "  --no-sandbox       do not prepare this server for the bots' sandbox (only for a server you alone sign in to)"
   say "  <code>             the one-time code Zig Bot shows, to also connect this server to Zig Bot"
   say ""
@@ -120,6 +125,7 @@ parse() {
     esac
     shift
   done
+  [ -n "$INSTALL_DIR" ] || INSTALL_DIR=$(default_dir)
   DOMAIN=$(printf '%s' "$DOMAIN" | tr '[:upper:]' '[:lower:]')
   case "$DOMAIN" in
     "") ;;
@@ -144,11 +150,17 @@ parse() {
   esac
   case "$INSTALL_DIR" in
     /?*) ;;
-    *) fail "--dir needs a full path, like /opt/openmausbot." ;;
+    *) fail "--dir needs a full path, like /opt/zigbot." ;;
   esac
   case "$INSTALL_DIR" in
     *[!A-Za-z0-9/._-]*) fail "--dir may hold only letters, digits, / . _ and -." ;;
   esac
+}
+
+# An install that exists keeps its folder: its containers mount ./data from there, and backups and the connector's
+# updater name that path.
+default_dir() {
+  if [ ! -f /opt/zigbot/compose.yaml ] && [ -f /opt/openmausbot/compose.yaml ]; then printf '/opt/openmausbot'; else printf '/opt/zigbot'; fi
 }
 
 is_root() { [ "$(id -u)" = 0 ]; }
@@ -343,7 +355,7 @@ check_ports() {
   for port in 80 443; do
     line=$(listener_on "$port")
     [ -n "$line" ] || continue
-    if [ "$DOCKER_STATE" = ready ] && [ -n "$(docker ps -q --filter "label=com.docker.compose.project=$PROJECT" --filter "publish=$port" 2>/dev/null)" ]; then
+    if [ "$DOCKER_STATE" = ready ] && [ -n "$(docker ps -q --filter "label=com.docker.compose.project.working_dir=$INSTALL_DIR" --filter "publish=$port" 2>/dev/null)" ]; then
       own=yes
       continue
     fi
@@ -424,7 +436,7 @@ check_userns() {
   max=$(cat "$SYSROOT/proc/sys/user/max_user_namespaces" 2>/dev/null || echo 1)
   clone=$(cat "$SYSROOT/proc/sys/kernel/unprivileged_userns_clone" 2>/dev/null || echo 1)
   if [ "$max" = 0 ] || [ "$clone" != 1 ]; then
-    fix "This server switches off user namespaces, which the bots' sandbox needs. Run: printf 'user.max_user_namespaces=63000\\nkernel.unprivileged_userns_clone=1\\n' | sudo tee /etc/sysctl.d/90-mausbot.conf && sudo sysctl --system  and then run this again; or add --no-sandbox to install without the sandbox, on a server you alone sign in to."
+    fix "This server switches off user namespaces, which the bots' sandbox needs. Run: printf 'user.max_user_namespaces=63000\\nkernel.unprivileged_userns_clone=1\\n' | sudo tee /etc/sysctl.d/90-zigbot.conf && sudo sysctl --system  and then run this again; or add --no-sandbox to install without the sandbox, on a server you alone sign in to."
   else
     ok "user namespaces: on"
   fi
@@ -685,42 +697,49 @@ write_file() { # path, with the content on standard input: replaced in one step
   mv "$tmp_file" "$1"
 }
 
-write_compose() {
-  write_file "$INSTALL_DIR/compose.yaml" <<'COMPOSE'
+# The installer's compose.yaml, with this install's project, service and runner folder filled in. deploy/update.sh
+# writes the same file for an install it moves off the old layout.
+compose_template() {
+  cat <<'COMPOSE'
 # Written by Zig Bot's installer (deploy/install.sh), and written again each time it runs: put your own settings in
 # .env beside this file, which the installer keeps. The server only listens on loopback inside its container, and on
 # two Unix sockets in the `edge` volume, which Caddy, in its own container, reaches it through. A request on a socket is
 # always a remote one to the server. Caddy does not share the server's network: a server that restarted on its own came
 # back in a new one, and left Caddy refusing HTTPS in the old one.
-name: openmausbot
+name: @PROJECT@
 services:
-  omb:
+  @SERVICE@:
     image: ${ZIGBOT_IMAGE:-${OMB_IMAGE:?run the installer again}}
     restart: unless-stopped
     init: true
     shm_size: 512m
     volumes:
       - ./data:/data
-      - edge:/run/openmausbot
+      - edge:/run/zigbot
       # The Update server button (update-runner.sh, root's folder): the server leaves a request in the first, reads the
       # outcome in the second.
-      - /var/lib/openmausbot-update/request:/run/omb-update/request
-      - /var/lib/openmausbot-update/status:/run/omb-update/status:ro
+      - @RUNNER_STATE@/request:/run/zigbot-update/request
+      - @RUNNER_STATE@/status:/run/zigbot-update/status:ro
+      # The same two folders where server images up to 0.1.203 look for them.
+      - @RUNNER_STATE@/request:/run/omb-update/request
+      - @RUNNER_STATE@/status:/run/omb-update/status:ro
     environment:
       ZIGBOT_PORT: "8799"
       OMB_PORT: "8799"
       ZIGBOT_WEBHOOK_PORT: "8800"
       OMB_WEBHOOK_PORT: "8800"
-      ZIGBOT_TUNNEL_SOCKET: /run/openmausbot/http.sock
-      OMB_TUNNEL_SOCKET: /run/openmausbot/http.sock
-      ZIGBOT_WEBHOOK_SOCKET: /run/openmausbot/hooks.sock
-      OMB_WEBHOOK_SOCKET: /run/openmausbot/hooks.sock
+      ZIGBOT_TUNNEL_SOCKET: /run/zigbot/http.sock
+      OMB_TUNNEL_SOCKET: /run/zigbot/http.sock
+      ZIGBOT_WEBHOOK_SOCKET: /run/zigbot/hooks.sock
+      OMB_WEBHOOK_SOCKET: /run/zigbot/hooks.sock
       ZIGBOT_WEBHOOK_PUBLIC_URL: https://${DOMAIN}
       OMB_WEBHOOK_PUBLIC_URL: https://${DOMAIN}
       ZIGBOT_PUBLIC_URL: https://${DOMAIN}
       OMB_PUBLIC_URL: https://${DOMAIN}
       ZIGBOT_SERVER_NAME: ${ZIGBOT_SERVER_NAME:-${OMB_SERVER_NAME:-${DOMAIN}}}
       OMB_SERVER_NAME: ${ZIGBOT_SERVER_NAME:-${OMB_SERVER_NAME:-${DOMAIN}}}
+      # How the commands the server prints start, on this host.
+      ZIGBOT_CLI_PREFIX: docker compose exec @SERVICE@ zigbot
       # Passed only when .env sets them: an empty one would still be set, and Settings' own lists are used when not.
       ZIGBOT_SIGNIN_EMAILS:
       OMB_SIGNIN_EMAILS:
@@ -730,7 +749,7 @@ services:
       OMB_SIGNIN_SMTP_URL:
       ZIGBOT_SIGNIN_SMTP_FROM:
       OMB_SIGNIN_SMTP_FROM:
-      # "1": phones pair by QR through Zig Bot Relay. Sign in once: docker compose exec omb openmausbot login --relay
+      # "1": phones pair by QR through Zig Bot Relay. Sign in once: docker compose exec @SERVICE@ zigbot login --relay
       ZIGBOT_PHONE_RELAY:
       OMB_PHONE_RELAY:
       # The licence, when .env sets it. A license.key in the data folder is read first, and again while the server runs.
@@ -751,13 +770,13 @@ services:
     # Started with the server, not after it is healthy: Caddy reaches it over the socket
     # whenever it answers, so `up` never waits on the server's health.
     depends_on:
-      omb:
+      @SERVICE@:
         condition: service_started
     environment:
       DOMAIN: ${DOMAIN}
     volumes:
       - ./Caddyfile:/etc/caddy/Caddyfile:ro
-      - edge:/run/openmausbot
+      - edge:/run/zigbot
       - ./caddy/data:/data
       - ./caddy/config:/config
 
@@ -772,6 +791,11 @@ volumes:
 COMPOSE
 }
 
+write_compose() {
+  compose_template | sed -e "s|@PROJECT@|$PROJECT|g" -e "s|@SERVICE@|$SERVICE|g" -e "s|@RUNNER_STATE@|$RUNNER_STATE|g" |
+    write_file "$INSTALL_DIR/compose.yaml"
+}
+
 write_caddyfile() {
   write_file "$INSTALL_DIR/Caddyfile" <<'CADDY'
 {$DOMAIN} {
@@ -781,7 +805,7 @@ write_caddyfile() {
 	# own per-hook secrets), so it sits outside any login. The path is passed
 	# through unchanged: the receiver routes on /hooks/<id>.
 	handle /hooks/* {
-		reverse_proxy unix//run/openmausbot/hooks.sock
+		reverse_proxy unix//run/zigbot/hooks.sock
 	}
 
 	handle {
@@ -789,7 +813,7 @@ write_caddyfile() {
 		# variables neither Compose file passes to Caddy, the installer rewrites
 		# this file on every run, and it would refuse clients that send their own
 		# Authorization header. For a second wall, use a tailnet or a firewall.
-		reverse_proxy unix//run/openmausbot/http.sock {
+		reverse_proxy unix//run/zigbot/http.sock {
 			# SSE: stream events as they arrive
 			flush_interval -1
 			# Compression is `encode`'s job above; the server would gzip its
@@ -801,17 +825,15 @@ write_caddyfile() {
 CADDY
 }
 
-# A ZIGBOT_ name is written under its pre-rename OMB_ name too, so a rollback to a version from before the rename, which
-# reads only OMB_, still finds the line (`ZIGBOT_IMAGE` is the one the installer writes).
+# The OMB_ name a ZIGBOT_ setting may still have in an .env written before (env_value reads it): replaced by the line set.
 legacy_name() { case "$1" in ZIGBOT_*) printf 'OMB_%s' "${1#ZIGBOT_}" ;; esac; }
 
-set_env() { # name value: that one line of .env (and its OMB_ twin), leaving every other line as the person wrote it
+set_env() { # name value: that one line of .env, leaving every other line as the person wrote it
   env_file="$INSTALL_DIR/.env"
   old_name=$(legacy_name "$1")
   {
     if [ -f "$env_file" ]; then grep -v -e "^$1=" -e "^${old_name:-$1}=" "$env_file" || true; fi
     printf '%s=%s\n' "$1" "$2"
-    if [ -n "$old_name" ]; then printf '%s=%s\n' "$old_name" "$2"; fi
   } | write_file "$env_file" 600
 }
 
@@ -892,6 +914,88 @@ fetch_runner() {
   fetch deploy/update-runner.sh "$INSTALL_DIR/update-runner.sh" 755
 }
 
+place_runner() {
+  if ! from_repository fetch_runner; then rm -f "$INSTALL_DIR/update-runner.sh"; fi
+}
+
+# Connectors released so far find the server they attach to only as Compose project openmausbot, service omb. So do an
+# update.sh and an update-runner.sh that do not name root's folder /var/lib/zigbot-update.
+LEGACY_PROJECT=openmausbot
+LEGACY_SERVICE=omb
+knows_new_names() { [ ! -f "$1" ] || grep -qF '/var/lib/zigbot-update' "$1"; }
+
+# Each Compose project that has a container made from this folder.
+projects_here() {
+  command -v docker >/dev/null 2>&1 || return 0
+  docker ps -a --filter "label=com.docker.compose.project.working_dir=$INSTALL_DIR" --format '{{.Label "com.docker.compose.project"}}' 2>/dev/null | sort -u
+}
+
+# The server's container from this folder, under either service name.
+server_here() {
+  for name in zigbot omb; do
+    docker ps -aq --filter "label=com.docker.compose.project.working_dir=$INSTALL_DIR" --filter "label=com.docker.compose.service=$name" 2>/dev/null
+  done | head -n 1
+}
+
+# The names an install keeps: an install that exists keeps the ones it has; one a connector attaches to, or whose
+# update.sh and update-runner.sh know only the others, takes openmausbot and omb; any other new install takes zigbot.
+choose_names() {
+  PROJECT=zigbot
+  if grep -qx "name: $LEGACY_PROJECT" "$INSTALL_DIR/compose.yaml" 2>/dev/null || projects_here | grep -qx "$LEGACY_PROJECT"; then
+    PROJECT=$LEGACY_PROJECT
+  fi
+  if [ -n "$CODE" ] || [ -n "$(docker ps -aq --filter name=zigbot-connector 2>/dev/null || true)" ]; then PROJECT=$LEGACY_PROJECT; fi
+  if ! knows_new_names "$INSTALL_DIR/update.sh" || ! knows_new_names "$INSTALL_DIR/update-runner.sh"; then PROJECT=$LEGACY_PROJECT; fi
+  if [ "$PROJECT" = "$LEGACY_PROJECT" ]; then SERVICE=$LEGACY_SERVICE; else SERVICE=zigbot; fi
+  # The folder the runner in place watches: the old one until an update-runner.sh that knows the new one moved it.
+  RUNNER_STATE=/var/lib/zigbot-update
+  if ! knows_new_names "$INSTALL_DIR/update-runner.sh" ||
+    { [ -d /var/lib/openmausbot-update ] && [ ! -L /var/lib/openmausbot-update ] && [ ! -d /var/lib/zigbot-update ]; }; then
+    RUNNER_STATE=/var/lib/openmausbot-update
+  fi
+}
+
+# compose.box.yaml (from the repository) names the server's service as this install does.
+name_box_service() {
+  [ -f "$INSTALL_DIR/compose.box.yaml" ] || return 0
+  sed -e "s/^  omb:\$/  $SERVICE:/" -e "s/^  zigbot:\$/  $SERVICE:/" "$INSTALL_DIR/compose.box.yaml" | write_file "$INSTALL_DIR/compose.box.yaml"
+}
+
+# Another project's containers from this folder (the names changed in choose_names) are removed before the server starts
+# under the new ones: two servers on one data folder, or two Caddies on ports 80 and 443, never run. ./data and ./caddy
+# are folders, so nothing is lost. MOVED_FROM keeps the project they had, for start_server to go back to.
+leave_other_projects() {
+  MOVED_FROM=""
+  for other in $(projects_here); do
+    [ "$other" != "$PROJECT" ] || continue
+    say "Stopping the server that runs here as Compose project $other, to start it again as $PROJECT..."
+    compose_quietly -p "$other" down --remove-orphans || fail "The server here (Compose project $other) could not be stopped (Docker's message is above). Fix that, then run this again."
+    docker volume rm "${other}_edge" >/dev/null 2>&1 || true
+    MOVED_FROM=$other
+  done
+}
+
+# This install's projects, space-separated, PROJECT alone when no other one has containers here: a prepare-host.sh from
+# a version up to 0.1.203 takes one name.
+own_projects() {
+  own=$PROJECT
+  for other in $(projects_here); do [ "$other" = "$PROJECT" ] || own="$own $other"; done
+  printf '%s' "$own"
+}
+
+start_server() {
+  if compose_quietly up -d --remove-orphans; then return 0; fi
+  if [ -n "$MOVED_FROM" ]; then
+    PROJECT=$MOVED_FROM
+    if [ "$PROJECT" = "$LEGACY_PROJECT" ]; then SERVICE=$LEGACY_SERVICE; else SERVICE=zigbot; fi
+    write_compose
+    name_box_service
+    if [ -f "$INSTALL_DIR/compose.nobox.yaml" ]; then write_nobox; fi
+    compose_quietly up -d --remove-orphans || true
+  fi
+  fail "Zig Bot could not be started (Docker's message is above). Fix that, then run this again."
+}
+
 data_owner() { # the data folder's user and group, as numbers: the server's container runs as them
   stat -c '%u:%g' "$INSTALL_DIR/data" 2>/dev/null || stat -f '%u:%g' "$INSTALL_DIR/data" 2>/dev/null
 }
@@ -900,7 +1004,7 @@ data_owner() { # the data folder's user and group, as numbers: the server's cont
 # and nothing else. Without it, or without systemd, the app shows the command to run here instead.
 place_button() {
   [ -f "$INSTALL_DIR/update.sh" ] || return 0
-  if ! from_repository fetch_runner; then
+  if [ ! -f "$INSTALL_DIR/update-runner.sh" ]; then
     note "The app cannot update this server: update-runner.sh could not be downloaded. Update it with: sudo $INSTALL_DIR/update.sh"
     return 0
   fi
@@ -920,6 +1024,7 @@ fetch_sandbox() {
   make_folders "$INSTALL_DIR/box" "$INSTALL_DIR/box/profiles"
   fetch deploy/box/prepare-host.sh "$INSTALL_DIR/box/prepare-host.sh" 755 &&
     fetch deploy/box/compose.box.yaml "$INSTALL_DIR/compose.box.yaml" &&
+    name_box_service &&
     fetch "connector/profiles/$SECCOMP" "$INSTALL_DIR/box/profiles/$SECCOMP" &&
     fetch "connector/profiles/$APPARMOR_PROFILE.apparmor" "$INSTALL_DIR/box/profiles/$APPARMOR_PROFILE.apparmor"
 }
@@ -936,11 +1041,11 @@ image_has_sandbox() {
 # --no-sandbox, recorded where the server reads it: ZIGBOT_BOT_BOX=0 in a Compose file of the installer's own, so the app
 # shows the sandbox as switched off on purpose, and a later run without the flag takes it away again.
 write_nobox() {
-  write_file "$INSTALL_DIR/compose.nobox.yaml" <<'NOBOX'
+  write_file "$INSTALL_DIR/compose.nobox.yaml" <<NOBOX
 # Written by Zig Bot's installer (deploy/install.sh) because it ran with --no-sandbox: bots run beside the server,
 # unconfined, and Settings says so. Run the installer again without --no-sandbox to put them in the sandbox.
 services:
-  omb:
+  $SERVICE:
     environment:
       ZIGBOT_BOT_BOX: "0"
       OMB_BOT_BOX: "0"
@@ -962,7 +1067,7 @@ prepare_sandbox() {
     if install_has_sandbox; then
       # .env already names the new image: the server's container's goes back (running or not), else what .env named
       # before this run, so a later `docker compose up` cannot start the one without the sandbox.
-      kept=$(docker inspect -f '{{.Config.Image}}' "$(compose ps -a -q omb 2>/dev/null | head -n 1)" 2>/dev/null || true)
+      kept=$(docker inspect -f '{{.Config.Image}}' "$(server_here)" 2>/dev/null || true)
       [ -n "$kept" ] || kept=$PREVIOUS_IMAGE
       if [ -n "$kept" ]; then set_env ZIGBOT_IMAGE "$kept"; fi
       fail "This install runs its bots in the sandbox, and $IMAGE has none, so it would run them without it. The server was not restarted. Name a version that has the sandbox with ZIGBOT_INSTALL_IMAGE, or run this again with --no-sandbox, on a server you alone sign in to."
@@ -978,7 +1083,7 @@ prepare_sandbox() {
   fi
   say "Preparing this server for the bots' sandbox..."
   note "The sandbox's files are $SOURCE_NAME."
-  MAUSBOT_OWN_PROJECT="$PROJECT" MAUSBOT_PROFILES_DIR="$INSTALL_DIR/box/profiles" sh "$INSTALL_DIR/box/prepare-host.sh" >/dev/null ||
+  MAUSBOT_OWN_PROJECT=$(own_projects) MAUSBOT_PROFILES_DIR="$INSTALL_DIR/box/profiles" sh "$INSTALL_DIR/box/prepare-host.sh" >/dev/null ||
     fail "This server could not be prepared for the bots' sandbox (the reason is above). Fix that and run this again; or add --no-sandbox to install without the sandbox, on a server you alone sign in to."
   set_env COMPOSE_FILE compose.yaml:compose.box.yaml
   rm -f "$INSTALL_DIR/compose.nobox.yaml"
@@ -987,8 +1092,8 @@ prepare_sandbox() {
 
 # The self-check failed: the server it just started is stopped, so it never serves bots outside a sandbox that holds.
 sandbox_fail() { # why
-  compose_quietly stop omb || true
-  fail "$1 Zig Bot was stopped, so no bot runs until this is fixed. To see why: cd $INSTALL_DIR && sudo docker compose start omb && sudo docker compose exec omb node dist-server/bot-box/box-check.js --public=none  and send us what it prints. Then run this again; or add --no-sandbox to install without the sandbox, on a server you alone sign in to."
+  compose_quietly stop "$SERVICE" || true
+  fail "$1 Zig Bot was stopped, so no bot runs until this is fixed. To see why: cd $INSTALL_DIR && sudo docker compose start $SERVICE && sudo docker compose exec $SERVICE node dist-server/bot-box/box-check.js --public=none  and send us what it prints. Then run this again; or add --no-sandbox to install without the sandbox, on a server you alone sign in to."
 }
 
 sandbox_field() { # result name: that field of one result of the self-check
@@ -1000,7 +1105,7 @@ sandbox_field() { # result name: that field of one result of the self-check
 check_sandbox_runs() {
   [ "$SANDBOX" = on ] || return 0
   say "Checking that the bots' sandbox holds..."
-  report=$(compose exec -T omb node dist-server/bot-box/box-check.js --public=none 2>/dev/null | tr -d '\n' || true)
+  report=$(compose exec -T "$SERVICE" node dist-server/bot-box/box-check.js --public=none 2>/dev/null | tr -d '\n' || true)
   case "$report" in
     *'"box":"bwrap"'*'"results":[{'*) ;;
     *) sandbox_fail "Zig Bot's bots' sandbox gave no answer to its self-check, so bots may not be separated from the server." ;;
@@ -1058,7 +1163,7 @@ prepare_data() {
 wait_healthy() {
   waited=0
   while [ "$waited" -lt "$HEALTH_WAIT_S" ]; do
-    container=$(compose ps -q omb 2>/dev/null | head -n 1 || true)
+    container=$(compose ps -q "$SERVICE" 2>/dev/null | head -n 1 || true)
     if [ -n "$container" ] && [ "$(docker inspect --format '{{.State.Health.Status}}' "$container" 2>/dev/null || true)" = healthy ]; then return 0; fi
     sleep 5
     waited=$((waited + 5))
@@ -1103,18 +1208,25 @@ install_server() {
   if [ -d "$INSTALL_DIR/data" ]; then close_to_others "$INSTALL_DIR/data"; fi
   make_folders "$INSTALL_DIR" "$INSTALL_DIR/caddy" "$INSTALL_DIR/caddy/data" "$INSTALL_DIR/caddy/config"
   PREVIOUS_IMAGE=$(env_value ZIGBOT_IMAGE)
+  choose_names
   write_compose
   write_caddyfile
   write_settings
   say "Downloading Zig Bot..."
   compose_quietly pull -q || fail "Zig Bot could not be downloaded (Docker's message is above). Check this server's outbound HTTPS, then run this again."
   place_update
+  place_runner
+  choose_names
+  write_compose
   prepare_sandbox
   prepare_data
   place_button
+  choose_names
+  write_compose
+  leave_other_projects
   say "Starting Zig Bot..."
-  compose_quietly up -d --remove-orphans || fail "Zig Bot could not be started (Docker's message is above). Fix that, then run this again."
-  wait_healthy || fail "Zig Bot started but did not report healthy within $HEALTH_WAIT_S seconds. Its log: cd $INSTALL_DIR && sudo docker compose logs omb --tail 50"
+  start_server
+  wait_healthy || fail "Zig Bot started but did not report healthy within $HEALTH_WAIT_S seconds. Its log: cd $INSTALL_DIR && sudo docker compose logs $SERVICE --tail 50"
   check_sandbox_runs
   say "Waiting for the HTTPS certificate of $DOMAIN..."
   wait_https || fail "Zig Bot is running, but https://$DOMAIN did not answer within $HTTPS_WAIT_S seconds, usually because the certificate could not be issued. Check that $DOMAIN points at this server and that ports 80 and 443 are open in your provider's firewall, then run this again. Caddy's reason: cd $INSTALL_DIR && sudo docker compose logs caddy --tail 30"
@@ -1152,10 +1264,14 @@ connect_server() {
   [ "$status" = 0 ] || fail "Zig Bot is installed and running here, but connecting it did not finish (the reason is above). Nothing needs reinstalling: fix that and run this again with a new code."
 }
 
-# The first admin's one-time sign-in link, as `openmausbot pair` prints it: its code line (until when it works) and the
+# The server's CLI in its container, for `sh -c` with the arguments after it; an image older than its `zigbot` command
+# has only `openmausbot`.
+SERVER_CLI='if command -v zigbot >/dev/null 2>&1; then exec zigbot "$@"; fi; exec openmausbot "$@"'
+
+# The first admin's one-time sign-in link, as `zigbot pair` prints it: its code line (until when it works) and the
 # link. Nothing when the server would not make one.
 first_admin_link() {
-  made=$(compose exec -T omb openmausbot pair --label "First admin" 2>/dev/null) || return 1
+  made=$(compose exec -T "$SERVICE" sh -c "$SERVER_CLI" sh pair --label "First admin" 2>/dev/null) || return 1
   lines=$(printf '%s\n' "$made" | grep -E '^(Pairing code|Link) ' || true)
   case "$lines" in *"Link "*"https://$DOMAIN/pair#code="*) printf '%s\n' "$lines" | sed 's/^/  /' ;; *) return 1 ;; esac
 }
@@ -1164,7 +1280,7 @@ finish() {
   say ""
   say "Zig Bot is running at https://$DOMAIN"
   say ""
-  pair_command="cd $INSTALL_DIR && sudo docker compose exec omb openmausbot pair --label \"First admin\""
+  pair_command="cd $INSTALL_DIR && sudo docker compose exec $SERVICE zigbot pair --label \"First admin\""
   # Only to a terminal: in a log, the link would let whoever reads it sign in as the admin until it is used or expires.
   if [ -t 1 ] && link=$(first_admin_link); then
     say "To sign in as the first admin, open this one-time link in your browser. Anyone who has it can use it, once:"
@@ -1209,12 +1325,12 @@ run_install() {
 # the notice names what is wrong with a key, not the key, and a line that held it anyway is not printed.
 report_licence() {
   [ -n "$LICENSE_KEY" ] || return 0
-  edition=$(compose exec -T omb curl -sf http://127.0.0.1:8799/api/edition 2>/dev/null || true)
+  edition=$(compose exec -T "$SERVICE" curl -sf http://127.0.0.1:8799/api/edition 2>/dev/null || true)
   case "$edition" in
     *'"edition":"enterprise"'*) ok "The licence was accepted." ;;
     *'"notice":"'*)
       reason=$(printf '%s' "$edition" | tr -d '\r\n' | sed -n 's/.*"notice":"\([^"]*\)".*/\1/p' | cut -c1-300)
-      case "$reason" in *"$LICENSE_KEY"*) reason="see: cd $INSTALL_DIR && sudo docker compose logs omb" ;; esac
+      case "$reason" in *"$LICENSE_KEY"*) reason="see: cd $INSTALL_DIR && sudo docker compose logs $SERVICE" ;; esac
       note "The licence was not accepted: $reason"
       ;;
   esac
@@ -1238,6 +1354,7 @@ run_uninstall() {
   command -v docker >/dev/null 2>&1 || fail "Docker isn't installed here, so Zig Bot isn't running. Your data is in $INSTALL_DIR/data."
   say "Stopping Zig Bot..."
   compose_quietly down --remove-orphans || fail "Zig Bot could not be stopped (Docker's message is above)."
+  for other in $(projects_here); do compose_quietly -p "$other" down --remove-orphans || fail "Zig Bot (Compose project $other) could not be stopped (Docker's message is above)."; done
   if [ -f "$INSTALL_DIR/update-runner.sh" ]; then sh "$INSTALL_DIR/update-runner.sh" --remove --dir "$INSTALL_DIR" >/dev/null 2>&1 || true; fi
   say "Zig Bot is stopped and its containers are removed."
   say "Your data is kept in $INSTALL_DIR/data, your settings in $INSTALL_DIR/.env and the HTTPS certificates in $INSTALL_DIR/caddy."

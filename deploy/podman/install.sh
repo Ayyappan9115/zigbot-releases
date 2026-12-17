@@ -5,11 +5,13 @@
 #   ... | sh -s -- --lan                 also answer other devices on this network (private addresses only)
 #   ... | sh -s -- --uninstall           stops and removes the service; keeps your data
 #
-# It writes a Quadlet unit (~/.config/containers/systemd/openmausbot.container) that runs the published server image,
+# It writes a Quadlet unit (~/.config/containers/systemd/zigbot.container) that runs the published server image,
 # pinned by its digest, as your user: systemd restarts it when it fails, and starts it at boot once your user may run
 # services without being logged in (it prints the one `loginctl enable-linger` line for that; it never runs sudo).
-# Your data stays in ~/.local/share/openmausbot/data. Running it again repairs the install and never touches your data.
-# Updates, with a copy of the data first and a way back: ~/.local/share/openmausbot/update.sh
+# Your data stays in ~/.local/share/zigbot/data. Running it again repairs the install and never touches your data.
+# Updates, with a copy of the data first and a way back: ~/.local/share/zigbot/update.sh
+# A service set up as openmausbot (openmausbot.container, ~/.local/share/openmausbot) keeps its unit, container and
+# folder: a run of this repairs and updates it under those names.
 #
 # WARNING: the server shares this machine's network, with less isolation than the Docker install (docs/self-hosting.md,
 # Podman). A port a bot or tool opens on 0.0.0.0 is open on every address of the machine; bots reach every service on
@@ -27,9 +29,10 @@ settings() {
   PINNED='^ghcr\.io/ayyappan9115/zigbot@sha256:[0-9a-f]{64}$'
   # One copy of this repository's files to use instead (https://… or file:///…), as deploy/install.sh takes it.
   SOURCE_ASKED="${ZIGBOT_INSTALL_SOURCE:-${OMB_INSTALL_SOURCE:-}}"
-  INSTALL_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/openmausbot"
+  INSTALL_DIR=""
   UNIT_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/containers/systemd"
-  NAME=openmausbot
+  NAME=zigbot
+  if [ ! -f "$UNIT_DIR/zigbot.container" ] && [ -f "$UNIT_DIR/openmausbot.container" ]; then NAME=openmausbot; fi
   HEALTH_WAIT_S="${ZIGBOT_INSTALL_HEALTH_WAIT_S:-${OMB_INSTALL_HEALTH_WAIT_S:-240}}"
   MODE=install
   DIR_GIVEN=no
@@ -54,7 +57,7 @@ usage() {
   say "  --local            answer this machine only again (the default)"
   say "  --port N           the server's port on this machine (default 8799; webhooks use the next one)"
   say "  --public-url URL   the HTTPS address a proxy or tunnel in front of it serves, for pairing links"
-  say "  --dir PATH         where the data and settings live (default ~/.local/share/openmausbot)"
+  say "  --dir PATH         where the data and settings live (default ~/.local/share/zigbot)"
   say "  --uninstall        stop and remove the service; keeps the data"
 }
 
@@ -95,6 +98,7 @@ parse() {
   esac
   case "$PUBLIC_URL" in *[!A-Za-z0-9:/._-]*) fail "--public-url takes a plain address, like https://zigbot.example.com." ;; esac
   UNIT="$UNIT_DIR/$NAME.container"
+  [ -n "$INSTALL_DIR" ] || INSTALL_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/$NAME"
 }
 
 # The folder the service's unit already names, from an earlier run: its settings file, else its data volume.
@@ -112,7 +116,7 @@ choose_dir() {
   INSTALL_DIR=$(printf '%s' "$INSTALL_DIR" | sed 's|//*$||')
   case "$INSTALL_DIR" in
     /?*) ;;
-    *) fail "--dir takes an absolute path of a folder, like /srv/openmausbot." ;;
+    *) fail "--dir takes an absolute path of a folder, like /srv/zigbot." ;;
   esac
   existing=$(installed_dir || true)
   if [ -n "$existing" ] && [ "$existing" != "$INSTALL_DIR" ]; then
@@ -219,13 +223,13 @@ env_value() { # file name: the value, or nothing. A ZIGBOT_ name falls back to i
   printf '%s\n' "$ev_value"
 }
 
+# The OMB_ name a ZIGBOT_ setting may still have in a file written before (env_value reads it): replaced by the line set.
 legacy_name() { case "$1" in ZIGBOT_*) printf 'OMB_%s' "${1#ZIGBOT_}" ;; esac; }
 
-set_env() { # file name value: that one line and its OMB_ twin (for a rollback to a pre-rename version), every other line as the person wrote it
+set_env() { # file name value: that one line, every other line as the person wrote it
   old_name=$(legacy_name "$2")
   { if [ -f "$1" ]; then grep -v -e "^$2=" -e "^${old_name:-$2}=" "$1" || true; fi
     printf '%s=%s\n' "$2" "$3"
-    if [ -n "$old_name" ]; then printf '%s=%s\n' "$old_name" "$3"; fi
   } | write_file "$1" 600
 }
 
@@ -256,7 +260,8 @@ choose_image() {
       *@sha256:*) ;;
       *)
         # update.sh's rollback can name the image that ran before by a name of this machine's own
-        # (openmausbot-before-update:local), which no registry has: never pulled, pinned by the digest it came with.
+        # (zigbot-before-update:local, or openmausbot-before-update:local from update.sh up to 0.1.203), which no
+        # registry has: never pulled, pinned by the digest it came with.
         if podman image exists "$IMAGE" 2>/dev/null; then
           digest=$(podman image inspect -f '{{range .RepoDigests}}{{println .}}{{end}}' "$IMAGE" 2>/dev/null | grep -E "^${IMAGE_REPO}@sha256:[0-9a-f]{64}$" | head -n 1 || true)
           if [ -z "$digest" ]; then
@@ -314,7 +319,7 @@ stable_image() {
   esac
 }
 
-# The image's own user and group (its `maus`): the container runs as them, mapped to this user by keep-id, so the data
+# The image's own user and group (its `zigbot`): the container runs as them, mapped to this user by keep-id, so the data
 # folder stays this user's own on the host. Never a recursive chown (`:U`).
 image_user() {
   RUN_UID=$(podman run --rm --network none --entrypoint id "$IMAGE" -u 2>/dev/null || true)
@@ -333,17 +338,13 @@ write_settings() {
   chmod 700 "$INSTALL_DIR"
   [ -d "$DATA_DIR" ] || mkdir -m 700 "$DATA_DIR"
   if [ ! -f "$INSTALL_DIR/server.env" ]; then
-    write_file "$INSTALL_DIR/server.env" 600 <<'ENV'
-# The server's settings (docs/self-hosting.md), each ZIGBOT_ line with an OMB_ twin so a version from before the rename reads
-# it too: change both. The Podman installer sets ZIGBOT_PORT, ZIGBOT_WEBHOOK_PORT, ZIGBOT_LAN and
-# ZIGBOT_PUBLIC_URL when asked, and keeps every other line. Apply a change with: systemctl --user restart openmausbot
+    write_file "$INSTALL_DIR/server.env" 600 <<ENV
+# The server's settings (docs/self-hosting.md). The Podman installer sets ZIGBOT_PORT, ZIGBOT_WEBHOOK_PORT, ZIGBOT_LAN
+# and ZIGBOT_PUBLIC_URL when asked, and keeps every other line. Apply a change with: systemctl --user restart $NAME
 ZIGBOT_PORT=8799
-OMB_PORT=8799
 ZIGBOT_WEBHOOK_PORT=8800
-OMB_WEBHOOK_PORT=8800
-ZIGBOT_SERVER_NAME=mausbot-podman
-OMB_SERVER_NAME=mausbot-podman
-ZIGBOT_CLI_PREFIX=podman exec -it openmausbot openmausbot
+ZIGBOT_SERVER_NAME=zigbot-podman
+ZIGBOT_CLI_PREFIX=podman exec -it $NAME zigbot
 ENV
   fi
   if [ -n "$PORT" ]; then
@@ -495,7 +496,7 @@ finish() {
   say "Zig Bot is running as your user's service ($NAME), on http://127.0.0.1:$SERVER_PORT."
   if [ "$(env_value "$INSTALL_DIR/server.env" ZIGBOT_LAN)" = 1 ]; then say "Its port $SERVER_PORT also answers other devices on this network, from private addresses only, over plain http; each device pairs."; fi
   say ""
-  say "  Pair a device   podman exec -it $NAME openmausbot pair"
+  say "  Pair a device   podman exec -it $NAME zigbot pair"
   say "  Log             journalctl --user -u $NAME -f"
   say "  Update          $INSTALL_DIR/update.sh"
   say "  Data            $DATA_DIR"

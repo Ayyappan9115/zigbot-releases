@@ -33,13 +33,13 @@ the server up for you: **Settings → Devices → Add a device → Your own serv
    and a SHA-256 tool, and on Linux a systemd user session. It changes nothing
    until the checks pass, and says plainly why a machine can't be used.
 3. **It installs without root, Docker or a domain**, all under
-   `~/.openmausbot-server` on that machine: Node.js 24 from nodejs.org (checked
+   `~/.zigbot-server` on that machine: Node.js 24 from nodejs.org (checked
    against its pinned SHA-256), the `zigbot` npm package at this app's
    version in `app/<version>`, and the data in `data/`. The server listens on
    `127.0.0.1:8799` there (the next free pair of ports if that's taken).
 4. **It keeps it running** as you, not root: a systemd *user* unit
-   (`~/.config/systemd/user/openmausbot-server.service`) on Linux, a
-   LaunchAgent (`~/Library/LaunchAgents/com.openmausbot.server.plist`) on
+   (`~/.config/systemd/user/zigbot-server.service`) on Linux, a
+   LaunchAgent (`~/Library/LaunchAgents/com.zigbot.server.plist`) on
    macOS. On Linux the app also tries `loginctl enable-linger`; when your
    distribution needs an administrator for that, the last screen shows the one
    command to run (`sudo loginctl enable-linger <you>`), because without
@@ -57,7 +57,9 @@ Every step is safe to run again: setting the same machine up again repairs it,
 and **Update** on its row installs this app's version beside the old one,
 switches over, and goes back to the old one if the new one doesn't start.
 **Uninstall** stops and removes the service and the program; your data stays
-in `~/.openmausbot-server/data`. If Zig Bot already runs on that machine on
+in `~/.zigbot-server/data`. A server set up by an earlier version keeps its
+folder; setting it up again links it at `~/.zigbot-server` and renames its
+service. If Zig Bot already runs on that machine on
 port 8799 (started by hand), the app connects to it as it is.
 
 Advanced mode adds the SSH port, the server port and the install folder, and
@@ -107,7 +109,7 @@ In a terminal, `serve` checks the address and prints one pairing block:
 
 ```
 Zig Bot 0.1.147 · server "hetzner-1"
-data: /home/maus/.zigbot
+data: /home/zigbot/.zigbot
 Reach    https://zigbot.example.com   ✓ answers as this server (11:04)
 
 Pairing code   7KQ2-M9XD-H4TP   works once, until 11:14 · everything
@@ -135,8 +137,8 @@ hetzner-1** finishes. You can also type the address (`zigbot.example.com`,
 
 `serve` with no way in mints no code. It lists the ways in instead. Every
 command the CLI prints starts the way you started it (`npx zigbot`,
-`zigbot`, `pnpm zigbot`, or `docker compose exec omb zigbot`), so you
-can paste it as is.
+`zigbot`, `pnpm zigbot`, or `docker compose exec zigbot zigbot`, with `omb`
+as the service where the Compose file names it so), so you can paste it as is.
 
 ### Already have cloudflared, Caddy or nginx in front
 
@@ -178,22 +180,27 @@ would answer the whole internet over plain http. More options are in
 ### Docker with your own domain
 
 On a fresh Ubuntu 22.04 or 24.04 server (x86-64), one command checks the
-server, installs Zig Bot under `/opt/openmausbot` and ends with HTTPS on your
+server, installs Zig Bot under `/opt/zigbot` and ends with HTTPS on your
 domain:
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/Ayyappan9115/zigbot-releases/main/deploy/install.sh | sudo sh -s -- --domain zigbot.example.com
-cd /opt/openmausbot && sudo docker compose exec omb zigbot pair   # Link https://<DOMAIN>/pair#code=…
+cd /opt/zigbot && sudo docker compose exec zigbot zigbot pair   # Link https://<DOMAIN>/pair#code=…
 ```
 
+A server installed with Zig Bot 0.1.203 or earlier stays in `/opt/openmausbot`,
+and its server's Compose service stays `omb`: the installer and `update.sh`
+keep both, so in the commands on this page use `/opt/openmausbot` and
+`exec omb` there. A server connected to Zig Bot's Server plan keeps `omb` too.
+
 Add `--check` to only check the server. Running it again repairs;
-`sudo /opt/openmausbot/update.sh` updates, with a copy of the data first;
+`sudo /opt/zigbot/update.sh` updates, with a copy of the data first;
 `--uninstall` stops the server and keeps your data. The checks, the files it
 writes and what it contacts are in
 [Deploy on a VPS](deploy-vps.md#quick-start-one-command-on-your-own-domain).
 
 A licence goes in with the install, as `ZIGBOT_LICENSE_KEY` after `sudo` (it is
-kept in `/opt/openmausbot/.env`). Save the licence in a file first, so it does
+kept in `/opt/zigbot/.env`). Save the licence in a file first, so it does
 not end up in your shell history; the installer says whether it was accepted:
 
 ```sh
@@ -204,7 +211,7 @@ Or put it in later, with no restart: the server also reads `license.key` in
 its data folder, checks it once a minute and takes a newer licence at once:
 
 ```sh
-cd /opt/openmausbot && sudo docker compose exec -T omb sh -c 'umask 077; cat > "$ZIGBOT_DATA_DIR/license.key"' < licence.txt
+cd /opt/zigbot 2>/dev/null || cd /opt/openmausbot; sudo docker compose exec -T "$(sudo docker compose config --services | grep -x -e zigbot -e omb)" sh -c 'umask 077; cat > "$ZIGBOT_DATA_DIR/license.key"' < licence.txt
 ```
 
 When several licences are on offer (`license.key`, `ZIGBOT_LICENSE_KEY`, and the
@@ -231,8 +238,12 @@ Caddy gets the certificate. See [Docker (with HTTPS on your own domain)](#docker
 npx zigbot service install --public-url https://zigbot.example.com   # the same way-in options as serve
 ```
 
-This writes a systemd unit (Linux) or a launchd agent (macOS) with the same
-options, and prints the `sudo` lines that install it. Run from npx, it first
+This writes a systemd unit, `zigbot.service` (Linux), or a launchd agent,
+`com.zigbot.serve` (macOS), with the same options, and prints the `sudo`
+lines that install it. When a service from an earlier release is installed
+under another name, the printed lines stop and remove that one first, so two
+never run against one data folder; `service uninstall` prints the lines for
+both. Run from npx, it first
 installs a copy of this exact version beside your data, because npm prunes
 its npx cache. The service log never shows a code. Get one with:
 
@@ -265,8 +276,11 @@ curl -fsSL https://raw.githubusercontent.com/Ayyappan9115/zigbot-releases/main/d
 podman exec -it zigbot zigbot pair      # a code, and a sign-in link for this machine's browser
 ```
 
-It writes a Quadlet unit, `~/.config/containers/systemd/openmausbot.container`,
-that runs the image pinned by its digest. systemd starts it again when it
+It writes a Quadlet unit, `~/.config/containers/systemd/zigbot.container`,
+that runs the image pinned by its digest. A service set up with 0.1.203 or
+earlier keeps its unit `openmausbot.container`, its container `openmausbot`
+and its folder `~/.local/share/openmausbot`; running the installer again
+repairs and updates it under those names. systemd starts it again when it
 fails or stops answering its health check. It starts at boot once your user
 may run services without being logged in. The installer checks this and
 prints the one line to run as an administrator; it never runs `sudo` itself:
@@ -552,7 +566,7 @@ use the [local Compose setup](../deploy/local/README.md). It defaults to
 `http://localhost:8080` and supports optional `.env` overrides.
 
 On Ubuntu, the [installer](deploy-vps.md#quick-start-one-command-on-your-own-domain)
-sets this up with one command, keeping the data in `/opt/openmausbot/data`.
+sets this up with one command, keeping the data in `/opt/zigbot/data`.
 The rest of this section is the same setup by hand.
 
 One tenant = one container for the server plus Caddy for HTTPS.
@@ -2100,7 +2114,7 @@ server with the stable version; `ZIGBOT_UPDATE_CHANNEL=newest` makes it follow
 every release instead.
 
 A server installed with the [installer](deploy-vps.md#quick-start-one-command-on-your-own-domain)
-updates with `sudo /opt/openmausbot/update.sh`, which the installer puts there.
+updates with `sudo /opt/zigbot/update.sh` (`/opt/openmausbot` for one installed with 0.1.203 or earlier), which the installer puts there.
 Its admins can also press **Update server** under **Updates** on the server's own page in Settings (the first one, named after the server), which runs
 that same script on the server; a Docker checkout gets the button with
 `sudo deploy/update-runner.sh --install`. Until the bots' sandbox is on for
@@ -2175,7 +2189,7 @@ macOS).
 | Check | Looks at | Repaired by `--fix` |
 |---|---|---|
 | Data format | `data-format.json` | Never. Data from a newer version stops every repair: install that version, or roll back. |
-| Data folder lease | `openmausbot-server.lease` | A lease a dead process on this machine left is retired. A live server means nothing is changed. |
+| Data folder lease | `zigbot-server.lease` | A lease a dead process on this machine left is retired. A live server means nothing is changed. |
 | Folders | the data folder, `events`, `native` | Missing folders are made. |
 | Bots and rooms | `bots.json`, `groups.json` | A damaged file (not a whole list) is put back from the whole temp file of a save that was cut short. With no such copy, a copy of the damaged file is kept and you are told how to restore it. A file this user cannot read at all is reported as not checked and left alone. |
 | Unfinished saves | `<file>.<pid>.<id>.tmp` at the top of the data folder | Moved into the backup. |

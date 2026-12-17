@@ -1,7 +1,7 @@
 #!/bin/sh
-# The Update server button's host side, for a Docker Compose install (the installer's /opt/openmausbot, or the deploy/
-# folder of a git checkout). A server in a container cannot replace its own image, so it only leaves a file in a folder
-# it was given; systemd sees the file (openmausbot-update.path) and runs this, as root, outside every container. This
+# The Update server button's host side, for a Docker Compose install (the installer's /opt/zigbot or /opt/openmausbot, or
+# the deploy/ folder of a git checkout). A server in a container cannot replace its own image, so it only leaves a file in
+# a folder it was given; systemd sees the file (zigbot-update.path) and runs this, as root, outside every container. This
 # runs root's own copy of update.sh on the install, and writes how that ended where the server reads it.
 #
 #   sudo ./update-runner.sh --install     adds the button to this install, or refreshes it (run it again after git pull)
@@ -28,17 +28,23 @@ umask 022
 
 SBIN_DIR=${ZIGBOT_SBIN_DIR:-${OMB_SBIN_DIR:-/usr/local/sbin}}
 SYSTEMD_DIR=${ZIGBOT_SYSTEMD_DIR:-${OMB_SYSTEMD_DIR:-/etc/systemd/system}}
-STATE=${ZIGBOT_UPDATE_STATE_DIR:-${OMB_UPDATE_STATE_DIR:-/var/lib/openmausbot-update}}
+STATE=${ZIGBOT_UPDATE_STATE_DIR:-${OMB_UPDATE_STATE_DIR:-/var/lib/zigbot-update}}
 POLICY=${ZIGBOT_UPDATE_POLICY:-${OMB_UPDATE_POLICY:-/etc/mausbot/policy.json}}
 GAP_S=${ZIGBOT_RUNNER_GAP_S:-${OMB_RUNNER_GAP_S:-240}}
 QUIET_S=${ZIGBOT_RUNNER_QUIET_S:-${OMB_RUNNER_QUIET_S:-30}}
 IDLE_S=${ZIGBOT_RUNNER_IDLE_S:-${OMB_RUNNER_IDLE_S:-300}}
-UNIT=openmausbot-update
-RUNNER=openmausbot-update-runner
+UNIT=zigbot-update
+# Never zigbot-update-runner: the Zig Bot connector places its own runner in SBIN_DIR under that name.
+RUNNER=zigbot-update-button
+# What an --install of update-runner.sh up to 0.1.203 placed: --install and --remove take them away.
+LEGACY_UNIT=openmausbot-update
+LEGACY_RUNNER=openmausbot-update-runner
+LEGACY_STATE=/var/lib/openmausbot-update
 INSTALLER_MARK="# Written by Zig Bot's installer (deploy/install.sh)"
 OVERRIDE_MARK="# Written by update-runner.sh --install"
-# Where the server's container finds the two folders (SERVER_UPDATE_DIR in server/server-update.ts).
-IN_CONTAINER=/run/omb-update
+# Where the server's container finds the two folders; server images up to 0.1.203 look in LEGACY_IN_CONTAINER.
+IN_CONTAINER=/run/zigbot-update
+LEGACY_IN_CONTAINER=/run/omb-update
 REQUESTS="$STATE/request"
 STATUS="$STATE/status"
 UPDATER="$STATE/update.sh"
@@ -73,11 +79,15 @@ while [ $# -gt 0 ]; do
 done
 if [ -z "$DIR" ]; then
   DIR=$(cd "$(dirname "$0")" && pwd)
-  if [ ! -f "$DIR/compose.yaml" ] && [ ! -f "$DIR/docker-compose.yml" ] && [ -f /opt/openmausbot/compose.yaml ]; then DIR=/opt/openmausbot; fi
+  if [ ! -f "$DIR/compose.yaml" ] && [ ! -f "$DIR/docker-compose.yml" ]; then
+    for installed in /opt/zigbot /opt/openmausbot; do
+      if [ -f "$installed/compose.yaml" ]; then DIR=$installed; break; fi
+    done
+  fi
 fi
 case "$DIR" in
   /*) ;;
-  *) fail "--dir needs a full path, like /opt/openmausbot." ;;
+  *) fail "--dir needs a full path, like /opt/zigbot." ;;
 esac
 case "$DIR" in
   *[!A-Za-z0-9/._-]*) fail "The install's folder may hold only letters, digits, / . _ and -." ;;
@@ -103,7 +113,11 @@ state_value() { sed -n "s/^$2=//p" "$STATE/$1" 2>/dev/null | head -n 1; }
 number() { case "$1" in '' | *[!0-9]*) echo 0 ;; *) echo "$1" ;; esac; }
 held() { grep -Eq '"updates"[[:space:]]*:[[:space:]]*"hold"' "$POLICY" 2>/dev/null; }
 held_word() { if held; then echo yes; else echo no; fi; }
-server_container() { (cd "$DIR" && docker compose ps -aq omb) 2>/dev/null | head -n 1; }
+# The server's service in the install's Compose files: zigbot, or omb in files from before.
+server_service() {
+  if (cd "$DIR" && docker compose config --services) 2>/dev/null | grep -qx zigbot; then echo zigbot; else echo omb; fi
+}
+server_container() { (cd "$DIR" && docker compose ps -aq "$(server_service)") 2>/dev/null | head -n 1; }
 # The server's container, and when it started: unchanged across a run, the run stopped nothing. A server that restarts by
 # itself during a run makes that run count as one that did.
 server_mark() {
@@ -120,7 +134,7 @@ released() {
   label=$( [ -z "$image" ] || docker image inspect -f "{{index .Config.Labels \"$VERSION_LABEL\"}}" "$image" 2>/dev/null)
   if printf '%s' "$label" | grep -Eqx 'v?[0-9]+\.[0-9]+\.[0-9]+'; then echo yes; else echo no; fi
 }
-write_runner() { write_status runner "layout=$1" "dir=$DIR" "held=$(held_word)" "release=$(released)"; }
+write_runner() { write_status runner "layout=$1" "dir=$DIR" "service=$(server_service)" "held=$(held_word)" "release=$(released)"; }
 # The install's update.sh, when it is a file and root's copy is the same; a checkout's after a git pull is newer.
 # A file swapped for a pipe after the check would hold cmp for ever, and with it this oneshot: it gets ten seconds.
 same_updater() {
@@ -223,7 +237,7 @@ run_requested() {
   if [ "$(released)" != yes ]; then done_with unreleased; return; fi
   if [ ! -f "$UPDATER" ] || [ ! -f "$DIR/update.sh" ] || [ -L "$DIR/update.sh" ]; then done_with no-updater; return; fi
   if ! same_updater; then done_with stale; return; fi
-  ask_target() { ZIGBOT_UPDATE_BY_RUNNER=1 OMB_UPDATE_BY_RUNNER=1 bash "$UPDATER" --dir "$DIR" --print-target </dev/null 2>/dev/null; }
+  ask_target() { ZIGBOT_UPDATE_BY_RUNNER=1 bash "$UPDATER" --dir "$DIR" --print-target </dev/null 2>/dev/null; }
   target=""
   # Nothing to do a moment ago, on the same image: the same answer, without asking GitHub or the registry again; when the
   # server knows of a newer version, only GitHub is asked whether the stable image is still the same.
@@ -242,7 +256,7 @@ run_requested() {
   write_status last "run=$run" state=running "at=$now" "ran=$ran" "version=$version"
   before=$(server_mark)
   code=0
-  ZIGBOT_UPDATE_BY_RUNNER=1 OMB_UPDATE_BY_RUNNER=1 bash "$UPDATER" --dir "$DIR" </dev/null || code=$?
+  ZIGBOT_UPDATE_BY_RUNNER=1 bash "$UPDATER" --dir "$DIR" </dev/null || code=$?
   if [ -z "$before" ] || [ "$before" != "$(server_mark)" ]; then ran=$now; fi
   rm -f "$IDLE"
   if [ "$code" = 0 ] && [ "$ran" != "$now" ]; then printf '%s\n' "image=$image" "at=$now" "target=${target% *}" "version=$version" | place "$IDLE" 600; fi
@@ -270,10 +284,12 @@ check_override() {
   file=$(override_file)
   [ ! -L "$file" ] || fail "$file is a link, so it was left alone."
   if [ -f "$file" ] && ! grep -qF "$OVERRIDE_MARK" "$file"; then
-    fail "$file is yours, so it was left alone. Add this to its omb service, then run this again:
+    fail "$file is yours, so it was left alone. Add this to its $(server_service) service, then run this again:
     volumes:
       - $REQUESTS:$IN_CONTAINER/request
-      - $STATUS:$IN_CONTAINER/status:ro"
+      - $STATUS:$IN_CONTAINER/status:ro
+      - $REQUESTS:$LEGACY_IN_CONTAINER/request
+      - $STATUS:$LEGACY_IN_CONTAINER/status:ro"
   fi
   if grep -q '^COMPOSE_FILE=' "$DIR/.env" 2>/dev/null; then
     fail "$DIR/.env names its Compose files (COMPOSE_FILE), so Compose would not read $file. Add $(basename "$file") to COMPOSE_FILE, then run this again."
@@ -285,16 +301,18 @@ write_override() {
 $OVERRIDE_MARK: the Update server button's two folders, the request one the server writes to and the status one
 # it reads. update-runner.sh --remove takes this file away.
 services:
-  omb:
+  $(server_service):
     volumes:
       - $REQUESTS:$IN_CONTAINER/request
       - $STATUS:$IN_CONTAINER/status:ro
+      - $REQUESTS:$LEGACY_IN_CONTAINER/request
+      - $STATUS:$LEGACY_IN_CONTAINER/status:ro
 OVERRIDE
 }
 
 # The user and group that own the server's /data on the host, as numbers: the container runs as them.
 data_owner() {
-  cid=$( (cd "$DIR" && docker compose ps -aq omb) 2>/dev/null | head -n 1)
+  cid=$(server_container)
   [ -n "$cid" ] || return 0
   source=$(docker inspect -f '{{range .Mounts}}{{if eq .Destination "/data"}}{{.Source}}{{end}}{{end}}' "$cid" 2>/dev/null)
   [ -n "$source" ] || return 0
@@ -312,6 +330,35 @@ check_owner() {
   esac
 }
 
+# Root's folder as an --install up to 0.1.203 made it, with its blocked and status files, moves to STATE in one rename,
+# never while an update it started still runs. The server's container keeps the folder it mounted, and a link at the old
+# path serves Compose files that still name it until prune_legacy_link finds none.
+move_legacy_state() {
+  [ "$STATE" = /var/lib/zigbot-update ] || return 0
+  [ -d "$LEGACY_STATE" ] && [ ! -L "$LEGACY_STATE" ] && [ ! -e "$STATE" ] && [ ! -L "$STATE" ] || return 0
+  if systemctl is-active --quiet "$LEGACY_UNIT.service" 2>/dev/null; then
+    fail "An update the app asked for is running ($LEGACY_UNIT.service), so nothing was changed. Run this again once it has finished."
+  fi
+  mv "$LEGACY_STATE" "$STATE" || fail "Could not move $LEGACY_STATE to $STATE, so nothing was changed."
+  ln -s "$STATE" "$LEGACY_STATE" || true
+}
+
+prune_legacy_link() {
+  [ -L "$LEGACY_STATE" ] && [ "$(readlink "$LEGACY_STATE")" = "$STATE" ] || return 0
+  if grep -qsF "$LEGACY_STATE" "$DIR"/*.yaml "$DIR"/*.yml; then return 0; fi
+  if docker ps -aq 2>/dev/null | xargs -r docker inspect 2>/dev/null | grep -qF "$LEGACY_STATE"; then return 0; fi
+  rm -f "$LEGACY_STATE"
+}
+
+# The units and the runner an --install up to 0.1.203 wrote. Taken away only once this one's units are on, and never
+# both enabled: two .path units would run two updates for one request.
+drop_legacy_button() {
+  [ -f "$SYSTEMD_DIR/$LEGACY_UNIT.path" ] || [ -f "$SYSTEMD_DIR/$LEGACY_UNIT.service" ] || [ -f "$SBIN_DIR/$LEGACY_RUNNER" ] || return 0
+  if command -v systemctl >/dev/null 2>&1; then systemctl disable --now "$LEGACY_UNIT.path" >/dev/null 2>&1 || true; fi
+  rm -f "$SYSTEMD_DIR/$LEGACY_UNIT.path" "$SYSTEMD_DIR/$LEGACY_UNIT.service" "$SBIN_DIR/$LEGACY_RUNNER"
+  if command -v systemctl >/dev/null 2>&1; then systemctl daemon-reload >/dev/null 2>&1 || true; fi
+}
+
 install_button() {
   need_root --install
   if ! command -v systemctl >/dev/null 2>&1 || [ ! -d "$SYSTEMD_DIR" ]; then
@@ -322,6 +369,7 @@ install_button() {
   [ -n "$layout" ] || fail "There is no compose.yaml or docker-compose.yml in $DIR. Name the install's folder: --dir PATH"
   [ "$layout" = installer ] || check_override
   check_owner
+  move_legacy_state
   other=$(status_value runner dir)
   if [ -n "$other" ] && [ "$other" != "$DIR" ]; then
     fail "This server's button already updates $other: one install per server. To move it: sudo $0 --remove --dir $other, then run this again."
@@ -341,7 +389,7 @@ install_button() {
   extra=""
   for name in STABLE_URL NEWEST_URL UPDATE_WAIT_S RUNNER_GAP_S RUNNER_QUIET_S RUNNER_IDLE_S; do
     value=$(printenv "ZIGBOT_$name" || printenv "OMB_$name" || true)
-    case "$value" in '' | *[!A-Za-z0-9:/._-]*) ;; *) extra="$extra ZIGBOT_$name=$value OMB_$name=$value" ;; esac
+    case "$value" in '' | *[!A-Za-z0-9:/._-]*) ;; *) extra="$extra ZIGBOT_$name=$value" ;; esac
   done
   place "$SYSTEMD_DIR/$UNIT.path" 644 <<UNIT
 [Unit]
@@ -361,12 +409,14 @@ Description=Zig Bot's update.sh for $DIR, asked for from the app
 
 [Service]
 Type=oneshot
-Environment=HOME=/root ZIGBOT_INSTALL_DIR=$DIR OMB_INSTALL_DIR=$DIR$extra
+Environment=HOME=/root ZIGBOT_INSTALL_DIR=$DIR$extra
 ExecStart=$SBIN_DIR/$RUNNER
 TimeoutStartSec=4h
 UNIT
   systemctl daemon-reload >/dev/null 2>&1 || true
   systemctl enable --now "$UNIT.path" >/dev/null 2>&1 || fail "systemd did not switch on $UNIT.path. See: systemctl status $UNIT.path"
+  drop_legacy_button
+  prune_legacy_link
   [ "$layout" = installer ] || write_override
   [ -f "$STATUS/last" ] || write_status last run=0 state=done result=updated at=0 ran=0
   rm -f "$BLOCKED" "$IDLE" "$TRUST"
@@ -375,6 +425,7 @@ UNIT
   if [ "$RESTART" = yes ]; then
     say "Restarting the server so it sees the button's folders..."
     (cd "$DIR" && docker compose up -d --no-build) >/dev/null || fail "docker compose up -d did not finish. Run it in $DIR."
+    prune_legacy_link
   fi
   say "The app can update this server now: Settings, Updates, Update server. After a git pull, run this again so it uses the new update.sh. To take the button away: sudo $0 --remove"
 }
@@ -388,10 +439,14 @@ remove_button() {
   if command -v systemctl >/dev/null 2>&1; then systemctl disable --now "$UNIT.path" >/dev/null 2>&1 || true; fi
   rm -f "$SYSTEMD_DIR/$UNIT.path" "$SYSTEMD_DIR/$UNIT.service" "$SBIN_DIR/$RUNNER"
   if command -v systemctl >/dev/null 2>&1; then systemctl daemon-reload >/dev/null 2>&1 || true; fi
+  drop_legacy_button
   for file in "$DIR/compose.override.yaml" "$DIR/docker-compose.override.yml"; do
     if [ -f "$file" ] && [ ! -L "$file" ] && grep -qF "$OVERRIDE_MARK" "$file"; then rm -f "$file"; fi
   done
   if [ ! -L "$STATE" ]; then rm -rf -- "$STATE"; fi
+  if [ "$STATE" = /var/lib/zigbot-update ]; then
+    if [ -L "$LEGACY_STATE" ]; then rm -f "$LEGACY_STATE"; elif [ -d "$LEGACY_STATE" ]; then rm -rf -- "$LEGACY_STATE"; fi
+  fi
   say "The app no longer updates this server. Update it here: cd $DIR && sudo ./update.sh"
 }
 
