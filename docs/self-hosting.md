@@ -1299,6 +1299,119 @@ People shows, read-only, who has signed in and what they spent, with a
 access there lists signed-in devices and offers no pairing codes, since a
 hosted workspace refuses them.
 
+### Company sign-in
+
+People can sign in with their Google Workspace, Microsoft Entra ID or Okta
+account, or any other OpenID Connect provider. It works on every self-hosted
+server that is run as a server (not one the desktop app runs), without a
+licence, and needs the server to have an https address of its own.
+
+1. Open **Settings → People → Company sign-in → Set up** and pick the provider.
+2. Copy the **Redirect address to register**
+   (`https://your.host/api/auth/company/callback`) into an app you make at the
+   provider, as below.
+3. Enter what the provider gives you and the email domains that may sign in.
+   **Check settings** asks the provider without saving anything.
+4. Save, then turn on **Sign in with <company>**. `/pair` now offers "Continue
+   with <company>".
+
+**Google Workspace.** In the Google Cloud console, open Google Auth Platform,
+set the audience to Internal, and create a client of the type Web application
+with the redirect address. Enter its client ID and secret. The domains must
+include your Workspace's primary domain, not only an alias.
+
+**Microsoft Entra ID.** Under App registrations, register an app for this
+directory only, with the redirect address as a Web platform. Enter the
+Application (client) ID, the Directory (tenant) ID and a client secret made
+under Certificates & secrets. The secret expires; put a new one in with
+**Edit** before it does.
+
+**Okta.** Create an app integration with OIDC and Web Application, add the
+redirect address as a sign-in redirect, and assign people to it. The issuer
+address is your Okta address, such as `https://yourcompany.okta.com`, or that
+of a custom authorization server, without a slash at the end.
+
+**Other.** Enter the issuer address exactly as the provider publishes it in
+`/.well-known/openid-configuration`. The provider must support the
+authorization code flow with PKCE (S256), a client secret, and ID tokens
+signed with RS256, PS256 or ES256.
+
+#### Who gets in
+
+- The address must be verified. For Google that is `email_verified` in a
+  Workspace account; for Okta and others `email_verified`. Entra sends no such
+  claim, so its sign-in name (`preferred_username`) is used, whose domain your
+  directory has proved. A guest's sign-in name comes from elsewhere and is not
+  used. Entra's `email` is used only when you add the optional `xms_edov` claim
+  and it says the domain is verified.
+- The address must be at one of your domains, or be on the sign-in list
+  already. With Entra it must always be at one of your domains.
+- **New people at these domains** either join as users, or must be on the
+  sign-in list or in the staff directory first.
+- It never makes anyone an admin. An admin signs in with an email code or a
+  pairing code once, then chooses **Link my company account**; from then on the
+  company account opens their admin access. Without that link, a company
+  account with an admin's address is refused.
+- After the first sign-in a person is known by their company account, not
+  their address. Someone new who is given an old address is refused until an
+  admin chooses **Unlink account**, also when the directory deleted the old
+  person and added the new one. Unlinking hands them the old person's chats and
+  files, which belong to the address.
+
+**Require it for users** refuses emailed codes to everyone but admins. Pairing
+codes keep working, and people who are signed in stay signed in until their
+session ends. Turning company sign-in off signs out people who can only get in
+that way. **Block** ends one person's access now: their browsers, open
+streams, the script keys they made, and the devices paired from their signed-in
+browser. Their bots, chats and files stay. A code an admin made for someone's
+phone does not say whose phone it is: end that one under **Remote access**, or
+let people sign in from the phone's browser instead.
+
+The desktop app keeps its windows on servers it knows, so there people connect
+with a pairing code instead.
+
+#### Staff directory (SCIM)
+
+A staff directory can add people and end their access by itself. Create a
+**Directory token** under Company sign-in and give the directory the **SCIM
+address** (`https://your.host/scim/v2`) and that token. The token is shown
+once and kept only as a hash. Replacing or revoking it works at once.
+
+- **Entra:** under Enterprise applications, create an application that is not
+  in the gallery, open Provisioning, choose Automatic, and enter the address
+  as Tenant URL and the token as Secret Token. Assign people, then start
+  provisioning. Turn group provisioning off.
+- **Okta:** in an app integration with SCIM provisioning, set the base URL to
+  the SCIM address, the unique identifier to `userName`, the authentication
+  mode to HTTP Header and the token as its bearer token. Turn on creating,
+  updating and deactivating users, and leave groups off.
+- **Google Workspace** has no SCIM connection for apps you add yourself. Use
+  **Block** in Settings, or suspend the account and block it here.
+
+Someone the directory adds may sign in as a user. Someone it deactivates or
+deletes is refused, and everything they had open ends at once, as with Block;
+nothing of theirs is deleted, and activating them again lets them back in.
+**Allow** lets back in someone the directory deleted, or turned off before you
+revoked its token. A person who was here before is matched by an address at one of your domains.
+The directory cannot see or change anyone else, never an admin, and cannot
+lift a block an admin made. Groups are not supported and answer 501.
+
+#### What is kept, and what the server connects to
+
+Settings, linked accounts and the directory's people are in
+`<data dir>/company-sign-in.json`, readable only by the server's user. It holds
+the client secret, as `config.json` holds provider keys, and is part of full
+workspace backups: restoring an older backup brings back who was blocked then,
+so check the list afterwards. While the file cannot be read, only admins can
+sign in by email.
+
+The server connects only to the issuer you enter and the addresses it
+publishes, over https, without following redirects. Google, Entra and Okta must
+be on the public internet. **Other** may be on your own network, because an
+admin of this server chose it, but it can never name an address more private
+than its own, and cloud metadata and link-local addresses are always refused.
+Plain http is accepted only for a provider on this same machine.
+
 ### Who may answer a card
 
 Approval cards are the provider's own (see the approval modes); Zig Bot
@@ -1881,22 +1994,26 @@ Verification: [external runtime fixture](verification/external-runtime.md).
 ## A bot stuck on a failing command
 
 Every server shows a chat notice when a bot repeats the same tool call 5, 10
-and 20 times in one turn. That notice only tells you. The loop guard, which is
-off by default, also tells the bot:
+and 20 times in one turn. That notice only tells you. The loop guard also tells
+the bot. In a turn you are watching, when the same whole command, file edit or
+app action fails the same way three times in a row (`loopGuard.steerAt`,
+2-1000), the server puts one short note into the running turn asking the bot to
+say in one line what is going wrong and to try a different approach. It never
+stops such a turn by itself. A command that succeeds, or that fails differently,
+ends the count, and so does a call that works for the same edit or action.
+Commands and tools that wait for something to be ready (a health check, a poll,
+`curl` against this computer, a job's status) get no note.
 
-- Set `loopGuard.enabled` to `true` in `config.json` (or through
-  `PUT /api/config`), or start the server with `ZIGBOT_LOOP_GUARD=1`. When the
-  same whole shell command fails the same way five times in a row
-  (`loopGuard.steerAt`, 2-1000), the server puts one short note into the
-  running turn saying so. A command that succeeds, or that fails differently,
-  ends the count, so a turn that re-runs its tests after each edit or polls a
-  build is left alone.
-- Stopping the turn is a separate choice. Set `loopGuard.stopAt` (2-1000), or
-  `ZIGBOT_LOOP_GUARD_STOP_AT`, and the turn is stopped at that many identical
-  failures in a row, with a line in the chat that names the command and offers
-  Retry. Leave it unset and the guard never stops a turn. A wait that fails
-  until something is ready (`curl -f` against a server that is still starting)
-  counts as a failing command, which is why the stop is not on by default.
+- To switch the note off, set `loopGuard.enabled` to `false` in `config.json`
+  (or through `PUT /api/config`), or start the server with
+  `ZIGBOT_LOOP_GUARD=0`.
+- Stopping the turn is a separate choice. Set `loopGuard.enabled` to `true` (or
+  `ZIGBOT_LOOP_GUARD=1`) and `loopGuard.stopAt` (2-1000, or
+  `ZIGBOT_LOOP_GUARD_STOP_AT`), and the turn is stopped at that many identical
+  failures of a shell command in a row, with a line in the chat that names the
+  command and offers Retry. With `enabled` set to `true` the note comes at five
+  failures unless `steerAt` says otherwise, waits count too, and only shell
+  commands are counted.
 
 A turn nobody is watching (a routine's, a webhook's) has the guard on and is
 stopped at 20 identical failures in a row, whatever is set here: see "Keeping
@@ -1904,15 +2021,19 @@ unattended bots from spending on failures".
 
 The note needs an engine that accepts a message in the middle of a turn
 (Claude Code, Codex, Pi, Muse Code). ACP agents cannot take one, so they get
-only the stop, and only if you set it. The note and the stop do not cover bots
-on API models or turns in a room yet.
+only the stop, and only if you set it. Bots on API models get the same kind of
+note from their own guard, inside the answer to the repeated call. Turns in a
+room are not covered yet.
 
 Bots on API models (xAI, Mistral, Groq, Greenference, ModelGo, Cerebras, Meta, MiniMax or an
-OpenAI-compatible endpoint) end a turn as failed when a tool call failed and
-the bot then answered. With the loop guard on, set `loopGuard.correctiveRounds`
-(0-5, default 0) and such a bot is sent back to re-run the failed call up to
-that many times first; the turn counts as done only if the tools it runs after
-that succeed. A tool call that was denied is never sent back.
+OpenAI-compatible endpoint) end a turn as failed when a tool call that could
+have changed something failed and the bot then answered. The bot is first sent
+back once (twice for a model on this computer or network) to check what took
+effect and put it right; the turn counts as done only if the tools it runs
+after that succeed. With `loopGuard.enabled` set to `true`, `loopGuard.correctiveRounds` (0-5)
+raises that number. A tool call that was denied is never sent back. A tool that
+only reads (its server marks it `readOnlyHint`) and finds nothing does not fail
+the turn: its step still shows as failed.
 
 ## Tool calls in one turn
 

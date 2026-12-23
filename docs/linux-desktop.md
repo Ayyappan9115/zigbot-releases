@@ -30,23 +30,27 @@ upstream issue #109.
 
 ## Download packages
 
-Choose one Ubuntu 24.04 x86_64 package from the latest release:
+Open the [latest release](https://github.com/Ayyappan9115/zigbot-releases/releases/latest) and take one Ubuntu 24.04 x86_64 package. A release without these files has no
+Linux build; look through the [releases page](https://github.com/Ayyappan9115/zigbot-releases/releases) for one that has, or [build it](#build-packages).
 
-- [Debian package (`ZigBot-amd64.deb`)](https://github.com/Ayyappan9115/zigbot-releases/releases/latest/download/ZigBot-amd64.deb) — recommended; APT installs its desktop dependencies and configures the bundled bot browser's sandbox.
-- [Portable AppImage (`ZigBot.AppImage`)](https://github.com/Ayyappan9115/zigbot-releases/releases/latest/download/ZigBot.AppImage) — does not install system files.
-- [RPM package (`ZigBot-x86_64.rpm`)](https://github.com/Ayyappan9115/zigbot-releases/releases/latest/download/ZigBot-x86_64.rpm) — for Fedora; see [below](#fedora-and-other-rpm-distributions).
-- [SHA-256 checksums](https://github.com/Ayyappan9115/zigbot-releases/releases/latest/download/SHA256SUMS-ubuntu-x64.txt)
+- **`ZigBot-amd64.deb`**, the Debian package — recommended; APT installs its desktop dependencies and configures the bundled bot browser's sandbox.
+- **`ZigBot.AppImage`**, portable — does not install system files.
+- **`SHA256SUMS-ubuntu-x64.txt`**, the SHA-256 checksums of both.
 
-Versioned packages and previous releases remain available on the
-[releases page](https://github.com/Ayyappan9115/zigbot-releases/releases).
+Each also carries its version in a second copy (`ZigBot-<version>-amd64.deb`).
+
+> The Linux packages are built on a Mac. Their contents, architectures, file modes and install scripts are checked, but
+> these builds have not been started on a Linux computer yet.
 
 ## Build packages
 
 Requirements for building from source:
 
-- Ubuntu 24.04 LTS x86_64
+- Ubuntu 24.04 LTS x86_64, or a Mac
 - Node.js 24 or newer
 - pnpm 10.33.0 (Corepack can install the version declared by the project)
+
+The source repository is private: cloning it needs an account with access.
 
 ```sh
 git clone https://github.com/Ayyappan9115/zigbot.git
@@ -59,8 +63,14 @@ pnpm package:linux
 The build creates:
 
 - `release/ZigBot-<version>-amd64.deb`
-- `release/ZigBot-<version>-x86_64.rpm`
 - `release/ZigBot-<version>-x86_64.AppImage`
+
+`pnpm package:linux:rpm` makes the same two and `release/ZigBot-<version>-x86_64.rpm`. It needs the system's `rpmbuild`
+(`sudo apt install rpm` on Ubuntu, `rpm-build` on Fedora), and stops at once where there is none.
+
+`pnpm verify:packages` opens the finished packages on any computer and checks what is inside: only x86-64 Linux code, the
+pinned hashes, file modes, install scripts, the desktop entry, licences and the update feed. It starts nothing. On a Mac
+the Cua Driver cannot run, so the build checks its pinned hash, header and embedded version instead of asking it.
 
 The AppImage uses a static runtime and does not require the legacy `libfuse2` package.
 
@@ -89,16 +99,12 @@ For a downloaded release AppImage, use `ZigBot.AppImage` in place of the version
 
 ### Fedora and other RPM distributions
 
-The `.rpm` is community-supported: every release builds and checks it, but it is not tested on Fedora the way the
-`.deb` is on Ubuntu. Install it with the package manager so its desktop dependencies are resolved:
+The `.rpm` is community-supported and not part of a normal release, because it cannot be built on a Mac. Build it with
+`pnpm package:linux:rpm` on Fedora or Ubuntu; it is not tested on Fedora. Install it with the package manager so its desktop dependencies are resolved:
 
 ```sh
-cd ~/Downloads   # or wherever you saved the file
-sudo dnf install ./ZigBot-*.rpm
+sudo dnf install ./release/ZigBot-*.rpm
 ```
-
-The glob matches both the stable-named download (`ZigBot-x86_64.rpm`) and the versioned one from the
-releases page (`ZigBot-<version>-x86_64.rpm`), so the command works no matter which asset you saved.
 
 Remove it with `sudo dnf remove zigbot`. Updates are downloaded by the app, which then copies the `rpm` install
 command and opens a terminal for you to run it. Other RPM distributions (RHEL, openSUSE) and image-based Fedora
@@ -356,14 +362,15 @@ pnpm check:electron
 pnpm build:cua:linux          # networked, checksum-pinned staging
 dbus-run-session -- xvfb-run -a pnpm smoke:cua-x11-input
 pnpm package:linux:offline    # CUA staging is offline; builder caches must already be available
+pnpm verify:packages --platform linux
 node scripts/verify-linux-package.mjs
 pnpm smoke:linux-package
 ```
 
-The verifier checks `.deb` metadata, desktop identity, the exact dormant Cua resource tree and provenance,
+The Linux verifier checks `.deb` metadata, desktop identity, the exact dormant Cua resource tree and provenance,
 SquashFS/DEB directory modes, runtime path policy, and matching binary hashes across all artifacts. The local smoke
-launches the unpacked app and AppImage without `--no-sandbox`; CI first reproduces a `0.1.7` in-place DEB upgrade and
-then runs the same smoke against `/opt/Zig Bot/zigbot`. These lanes prove the embedded server and UI are
+launches the unpacked app and AppImage without `--no-sandbox`; after a `0.1.7` in-place DEB upgrade
+(`scripts/smoke-deb-upgrade.mjs`) it can run against `/opt/Zig Bot/zigbot`. These lanes prove the embedded server and UI are
 usable while an optional Composio broker stalls, verify that an old local-control opt-in is cleared, and assert that
 no Cua executable starts on Xorg or simulated Wayland. Low-level runtime tests retain the future private-daemon
 contract without activating it in a packaged app. Only a real-seat acceptance matrix can authorize re-enablement.

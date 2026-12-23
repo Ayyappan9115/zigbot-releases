@@ -372,8 +372,8 @@ isolation, then removes only its fixture.
 No model account or user browser profile is used. Cross-target `--check-only`
 checks layout only and is not evidence of successful browser execution.
 
-The release workflows run this check on native macOS, Windows and Linux
-runners before publishing. macOS also verifies the browser binaries are signed
+Run this check natively on macOS, Windows and Linux before publishing. A
+package cross-built on a Mac has only had its layout checked. macOS also verifies the browser binaries are signed
 with the app's team identity. The browser is updated through a reviewed app
 release: review the new vendor target/license contents, update all platform
 pins, run preparation/tests and the native package gates, and ship promptly
