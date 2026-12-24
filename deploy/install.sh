@@ -23,7 +23,8 @@ settings() {
   INSTALL_DIR="${ZIGBOT_INSTALL_DIR:-${OMB_INSTALL_DIR:-}}"
   IMAGE_REPO=ayyappan9115/zigbot
   RELEASES_URL=https://api.github.com/repos/Ayyappan9115/zigbot-releases/releases/latest
-  ADMIN_URL="${MAUSBOT_ADMIN_URL:-https://cloud.zigbot.app}"
+  # No hosted service answers one-time codes, so a code works only with the address of the service that made it.
+  ADMIN_URL="${MAUSBOT_ADMIN_URL:-}"
   SCRIPT_URL=https://raw.githubusercontent.com/Ayyappan9115/zigbot-releases/main/deploy/install.sh
   # Where the files this installer places come from: this repository at the tag of the version it installs, and at
   # main when that tag does not have them. ZIGBOT_INSTALL_SOURCE names one copy to use instead (https://… or file:///…).
@@ -125,6 +126,7 @@ parse() {
     esac
     shift
   done
+  if [ -n "$CODE" ] && [ -z "$ADMIN_URL" ]; then fail "A one-time code cannot be used: no hosted Zig Bot service is running. Run this again without the code."; fi
   [ -n "$INSTALL_DIR" ] || INSTALL_DIR=$(default_dir)
   DOMAIN=$(printf '%s' "$DOMAIN" | tr '[:upper:]' '[:lower:]')
   case "$DOMAIN" in
@@ -425,9 +427,7 @@ check_outbound() {
     return
   fi
   ok "outbound: the image registries and Let's Encrypt are reachable"
-  if ! reachable https://accounts.zigbot.app/; then
-    note "accounts.zigbot.app is not reachable, so signing in with an emailed code needs a mail server of your own (ZIGBOT_SIGNIN_SMTP_URL). Pairing codes work without it."
-  fi
+  note "signing in with an emailed code needs a mail server of your own (ZIGBOT_SIGNIN_SMTP_URL). Pairing codes work without it."
 }
 
 # The bots' sandbox (bubblewrap in the server's container) makes user namespaces. Only the sandbox needs them.
