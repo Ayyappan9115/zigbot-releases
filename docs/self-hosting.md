@@ -79,6 +79,9 @@ Alpine, a machine without a systemd user session, or Docker and a domain.
 
 ## Pick a way in
 
+> **`npx zigbot` does not work today**: the `zigbot` package is not published to
+> npm. That covers every `npx zigbot` and `zigbot@X.Y.Z` command on this page.
+
 | You have | Run | Link it prints |
 |---|---|---|
 | HTTPS in front already (cloudflared, Caddy, nginx) | `npx zigbot serve --public-url https://zigbot.example.com` | `https://zigbot.example.com/pair#code=…` |
@@ -98,8 +101,8 @@ refuses plain http on the open internet.
 ### With Node (npx or a global install)
 
 > The `zigbot` package is not published to npm yet, so `npx zigbot` and
-> `npm install -g zigbot` do not work today. From a checkout of this repository
-> (after `pnpm install`), run `pnpm zigbot` wherever this page says `npx zigbot`.
+> `npm install -g zigbot` do not work today. From a checkout of the source
+> repository, which is private (after `pnpm install`), run `pnpm zigbot` wherever this page says `npx zigbot`.
 
 On any machine with Node 24 or newer:
 
@@ -182,7 +185,8 @@ would answer the whole internet over plain http. More options are in
 
 ### Docker with your own domain
 
-> **New installs stop for now**, because no current server image is published.
+> **New installs stop for now**: no release image is published for the
+> installer to use, only `latest`, a development build.
 
 On a fresh Ubuntu 22.04 or 24.04 server (x86-64), one command checks the
 server, installs Zig Bot under `/opt/zigbot` and ends with HTTPS on your
@@ -273,7 +277,8 @@ npx zigbot pair
 > Use it on a machine only you sign in to, and put a host firewall in front
 > (`ufw`, `firewalld`) that lets in only what you mean to serve.
 
-> **New installs stop for now**, because no current server image is published.
+> **New installs stop for now**: no release image is published for the
+> installer to use, only `latest`, a development build.
 
 It needs Linux and Podman 4.9 or newer. One command run as your own user,
 without `sudo`, installs the published server image as your user's systemd
@@ -588,7 +593,7 @@ cp .env.example .env            # set DOMAIN
 docker compose pull omb && docker compose up -d
 ```
 
-That starts `ghcr.io/ayyappan9115/zigbot:latest`, the only current image. It
+That starts `ghcr.io/ayyappan9115/zigbot:latest`, a development build. It
 is not for a server you rely on, and there is no `stable` version yet for
 `./update.sh` to move to. To build from your checkout instead:
 `docker compose up -d --build`. The
