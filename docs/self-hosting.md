@@ -21,6 +21,9 @@ For server feature switches, defaults and configuration-file instructions, see
 
 ## From the desktop app, with no terminal
 
+> **Setting up a new server this way does not work yet**, because the `zigbot`
+> npm package it installs is not published.
+
 If this computer can already sign in to the machine with SSH (a key in your
 SSH agent or in `~/.ssh/config`, no password prompt), the desktop app can set
 the server up for you: **Settings → Devices → Add a device → Your own server**.
@@ -76,13 +79,16 @@ Alpine, a machine without a systemd user session, or Docker and a domain.
 
 ## Pick a way in
 
+> **`npx zigbot` does not work today**: the `zigbot` package is not published to
+> npm. That covers every `npx zigbot` and `zigbot@X.Y.Z` command on this page.
+
 | You have | Run | Link it prints |
 |---|---|---|
 | HTTPS in front already (cloudflared, Caddy, nginx) | `npx zigbot serve --public-url https://zigbot.example.com` | `https://zigbot.example.com/pair#code=…` |
 | A domain name, and ports 80 and 443 open | `npx zigbot serve --domain zigbot.example.com` | `https://zigbot.example.com/pair#code=…` |
 | Tailscale on the server and your devices | `npx zigbot serve --tailscale` | `https://<machine>.<tailnet>.ts.net/pair#code=…` |
 | Only this network (home or office) | `npx zigbot serve --lan` | `http://192.168.1.20:8799/pair#code=…` |
-| Nothing at all (hosted service, not available yet) | `npx zigbot account login`, then `npx zigbot serve --tunnel` | `https://c-….zigbot.app/pair#code=…` |
+| Nothing at all (hosted service, not available yet) | `npx zigbot account login`, then `npx zigbot serve --tunnel` | Nothing yet: `--tunnel` needs that service |
 | Only the phone app, from anywhere (hosted relay, not available yet) | `npx zigbot login --relay`, then `npx zigbot serve --relay` | a QR for the Zig Bot app ([Zig Bot Relay](phone-relay-server.md)) |
 
 `--lan` can be added to any of the others. Plain `http://` is only for a
@@ -95,8 +101,8 @@ refuses plain http on the open internet.
 ### With Node (npx or a global install)
 
 > The `zigbot` package is not published to npm yet, so `npx zigbot` and
-> `npm install -g zigbot` do not work today. From a checkout of this repository
-> (after `pnpm install`), run `pnpm zigbot` wherever this page says `npx zigbot`.
+> `npm install -g zigbot` do not work today. From a checkout of the source
+> repository, which is private (after `pnpm install`), run `pnpm zigbot` wherever this page says `npx zigbot`.
 
 On any machine with Node 24 or newer:
 
@@ -179,6 +185,9 @@ would answer the whole internet over plain http. More options are in
 
 ### Docker with your own domain
 
+> **New installs stop for now**: no release image is published for the
+> installer to use, only `latest`, a development build.
+
 On a fresh Ubuntu 22.04 or 24.04 server (x86-64), one command checks the
 server, installs Zig Bot under `/opt/zigbot` and ends with HTTPS on your
 domain:
@@ -221,7 +230,8 @@ the licence in force, not even across a restart: it is logged once, and the
 licence stays until its 14-day grace ends. To remove a licence, delete
 `license.key` and `license.last-good`, unset `ZIGBOT_LICENSE_KEY`, and restart.
 
-By hand, on any system with Docker:
+By hand, on any system with Docker. The clone needs access to the Zig Bot
+source repository, which is private:
 
 ```sh
 git clone https://github.com/Ayyappan9115/zigbot && cd zigbot/deploy
@@ -266,6 +276,9 @@ npx zigbot pair
 >
 > Use it on a machine only you sign in to, and put a host firewall in front
 > (`ufw`, `firewalld`) that lets in only what you mean to serve.
+
+> **New installs stop for now**: no release image is published for the
+> installer to use, only `latest`, a development build.
 
 It needs Linux and Podman 4.9 or newer. One command run as your own user,
 without `sudo`, installs the published server image as your user's systemd
@@ -463,8 +476,8 @@ too.
   networks and VPN tunnels are skipped. A machine with no private address
   says so and stays on loopback. Plain http travels in clear, so use it only
   on a network you trust.
-- **`--tunnel`** (not available yet: the hosted accounts and tunnel service it needs is not running): `npx zigbot account login` reserves an address like
-  `https://c-….zigbot.app` for this machine (an emailed code signs it
+- **`--tunnel`** (not available yet: the hosted accounts and tunnel service it needs is not running): `npx zigbot account login` will reserve an address
+  for this machine (an emailed code signs it
   in). `serve --tunnel` connects it through a Cloudflare tunnel, the same one
   the desktop app uses for its companion. The first run downloads
   `cloudflared` (pinned version and digest) into the data dir. Only traffic
@@ -571,7 +584,8 @@ The rest of this section is the same setup by hand.
 
 One tenant = one container for the server plus Caddy for HTTPS.
 Requirements: Docker with Compose, a DNS name pointing at the machine, and
-ports 80/443 open.
+ports 80/443 open. The clone needs access to the Zig Bot source repository,
+which is private.
 
 ```sh
 git clone https://github.com/Ayyappan9115/zigbot && cd zigbot/deploy
@@ -579,11 +593,10 @@ cp .env.example .env            # set DOMAIN
 docker compose pull omb && docker compose up -d
 ```
 
-That starts the image CI publishes on every `main` push
-(`ghcr.io/ayyappan9115/zigbot:latest`; each release is also tagged `v…`,
-and the one our own Clouds have run for 48 hours is `stable`). Move to the
-stable version right away with `./update.sh`, which pins it by digest in
-`.env`. To build from your checkout instead: `docker compose up -d --build`. The
+That starts `ghcr.io/ayyappan9115/zigbot:latest`, a development build. It
+is not for a server you rely on, and there is no `stable` version yet for
+`./update.sh` to move to. To build from your checkout instead:
+`docker compose up -d --build`. The
 build needs about 6 GB of memory: on a smaller server, add swap first or use
 the published image.
 
@@ -684,7 +697,8 @@ hold. The server image (`ghcr.io/ayyappan9115/zigbot`) is built for that:
     with no forwarding header and a loopback `Host` is taken to be the
     server's owner.
   - A tunnel that dials out, so nothing has to reach the container:
-    `zigbot serve --tunnel` as the start command ([`--tunnel`](#ways-in-in-detail)).
+    `zigbot serve --tunnel` as the start command, once its hosted service runs
+    (not available yet; see [`--tunnel`](#ways-in-in-detail)).
 
 **How many processes and how much memory.** A container's process limit
 (`pids.max`; Docker's `--pids-limit`, Kubernetes' `podPidsLimit`) counts
@@ -1257,8 +1271,10 @@ is bootstrapped; while it does, Settings refuses to change that list and says
 which variable to change instead. One that is empty, as `.env.example` and the
 Compose files leave them, leaves the list to Settings.
 
-The code itself comes from `accounts.zigbot.app`, the Zig Bot
-account service, so your server needs no email credentials. Your server asks
+The code itself is meant to come from the Zig Bot account service. That
+service is not running, so an emailed code needs your own mail server (set up
+below); pairing codes work without one. With the account service, your server
+needs no email credentials: it asks
 it to send the code, checks the answer, and then issues its own session
 cookie: the browser only ever talks to your server, and who is welcome is
 decided only by your allow-list. Wrong codes count against a lockout of
@@ -2233,6 +2249,8 @@ own Clouds have run for 48 hours, named by the image tag `stable` and by
 (`GET /api/updates/check`, **Check for updates** in the app) compares the
 server with the stable version; `ZIGBOT_UPDATE_CHANNEL=newest` makes it follow
 every release instead.
+
+No stable version is published yet.
 
 A server installed with the [installer](deploy-vps.md#quick-start-one-command-on-your-own-domain)
 updates with `sudo /opt/zigbot/update.sh` (`/opt/openmausbot` for one installed with 0.1.203 or earlier), which the installer puts there.
